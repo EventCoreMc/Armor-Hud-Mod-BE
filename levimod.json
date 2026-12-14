@@ -19,11 +19,11 @@
   },
   "release_assets": {
     "include": [
-      "*.levipack",
+      "*.mcmod",
       "*.so"
     ],
     "labels": {
-      "ArmorDurabilityStatus.levipack": "LeviPack",
+      "ArmorDurabilityStatus.mcmod": "Mod package",
       "libArmorDurabilityStatus.so": "Native library"
     }
   }
