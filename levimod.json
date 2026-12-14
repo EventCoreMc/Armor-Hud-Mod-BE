@@ -3,7 +3,7 @@
   "id": "armor_durability_status",
   "version": "1.0.0-beta",
   "minecraft_versions": [
-    "1.26.6X.X"
+    "1.26.70.X"
   ],
   "info": {
     "name": "Armor Durability Status",

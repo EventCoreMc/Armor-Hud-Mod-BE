@@ -5,7 +5,7 @@
     "description": "Durability bar atlas for Armor Durability Status",
     "uuid": "a1b2c3d4-e5f6-4789-a012-3456789abcde",
     "version": [1, 0, 0],
-    "min_engine_version": [1, 21, 0]
+    "min_engine_version": [1, 26, 70]
   },
   "modules": [
     {
