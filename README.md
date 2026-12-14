@@ -1,5 +1,6 @@
-# Event's Armor hud
- A simple Armor hud native mod for Minecraft bedrock edition that shows the durability of your armor that you are wearing .
+## Event's Armor hud | Beta
+ A simple Armor hud native mod for Minecraft bedrock edition that shows the armor and the durability of your armor that you are wearing in the hud screen, In Default config the armor is placed on hotbar slot textures next to the hotbar similar to how the offhand slot is placed.
 
 This mod supports custom enchant glint, armor trims, coloured leather armor and also custom armor and items (This includes any item placed on your armor slots using commands).
 
+This mod is made and maintained by EventcoreMc. 
