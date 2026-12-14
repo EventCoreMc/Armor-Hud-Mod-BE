@@ -1,0 +1,16 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -1,4 +1,13 @@
+ #include "armorhud.hpp"
++#include "embedded/DurabilityBarAtlas.hpp"
++
++namespace {
++// Keep embedded atlas linked into the .so (source: assets/durability_bar_atlas.png)
++[[maybe_unused]] const std::uint8_t* const kEmbeddedAtlas =
++    armor_durability_status::embedded::DurabilityBarAtlasPng;
++[[maybe_unused]] const std::size_t kEmbeddedAtlasSize =
++    armor_durability_status::embedded::DurabilityBarAtlasSize;
++}
+ 
+ #include "core/memory/Hooks.hpp"
+ #include "modules/ModuleRegistry.hpp"

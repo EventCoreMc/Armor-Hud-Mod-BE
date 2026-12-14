@@ -1,0 +1,122 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -41,10 +41,6 @@
+ };
+ constexpr const char* HotbarStartCapPath = "textures/ui/hotbar_start_cap";
+ constexpr const char* HotbarEndCapPath = "textures/ui/hotbar_end_cap";
+-// From hi pack: textures/ui/icons/durability_bar_atlas.png (16x224 → 14 frames of 16x16)
+-constexpr const char* DurabilityBarAtlasPath = "textures/ui/icons/durability_bar_atlas";
+-constexpr int DurabilityBarFrameCount = 14;
+-constexpr int DurabilityBarMaxFrame = 13;
+ constexpr const char* MinecraftLibrary = "libminecraftpe.so";
+ 
+ struct RectangleArea {
+@@ -249,6 +245,14 @@
+         context, texture, position, size, uv, uvSize, false);
+ }
+ 
++void fillRectangle(void* context, const RectangleArea& rect, const Color& color) {
++    void** vtable = getVtable(context);
++    if (!vtable || !vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextFillRectangle]) return;
++    using Fn = void (*)(void*, const RectangleArea&, const Color&);
++    reinterpret_cast<Fn>(vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextFillRectangle])(
++        context, rect, color);
++}
++
+ void flushImages(void* context) {
+     void** vtable = getVtable(context);
+     if (!vtable || !vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextFlushImages]) return;
+@@ -957,54 +961,48 @@
+         renderedAny = true;
+     }
+ 
+-    // Durability bars (hi pack atlas). Hidden at 100% remaining.
++    // Procedural durability bars (fully in .so — no resource pack / atlas).
++    // Hidden at 100% remaining. Drawn under each item like vanilla.
+     if (canRender) {
+-        TexturePtr barAtlas = getTexture(context, ResourceLocation(DurabilityBarAtlasPath));
+-        if (barAtlas.clientTexture) {
+-            bool drewBar = false;
+-            const float frameV = 1.0f / static_cast<float>(DurabilityBarFrameCount);
+-            for (std::size_t i = 0; i < SlotCount; ++i) {
+-                const SlotConfig& slot = config.slots[i];
+-                void* stack = stacks[i];
+-                void* item = getStackItem(stack);
+-                if (!slot.enabled || !item || slot.size <= 0.0f) continue;
+-                if (slot.x < -1000.0f || slot.y < -1000.0f) continue;
+-
+-                const int damage = std::max(0, getStackDamage(stack));
+-                const int maxDamage = std::max(0, static_cast<int>(getMaxDamage(item)));
+-                if (maxDamage <= 0) continue;
+-
+-                const int remaining = std::max(0, maxDamage - std::clamp(damage, 0, maxDamage));
+-                // 100% durability → no bar
+-                if (remaining >= maxDamage) continue;
+-
+-                // Same frame formula as the hi pack entity script
+-                int frame = 0;
+-                if (remaining > 0) {
+-                    frame = static_cast<int>(std::lround(static_cast<double>(remaining) / static_cast<double>(maxDamage) * DurabilityBarMaxFrame));
+-                    frame = std::clamp(frame, 1, DurabilityBarMaxFrame);
+-                }
++        for (std::size_t i = 0; i < SlotCount; ++i) {
++            const SlotConfig& slot = config.slots[i];
++            void* stack = stacks[i];
++            void* item = getStackItem(stack);
++            if (!slot.enabled || !item || slot.size <= 0.0f) continue;
++            if (slot.x < -1000.0f || slot.y < -1000.0f) continue;
++
++            const int damage = std::max(0, getStackDamage(stack));
++            const int maxDamage = std::max(0, static_cast<int>(getMaxDamage(item)));
++            if (maxDamage <= 0) continue;
++
++            const int remaining = std::max(0, maxDamage - std::clamp(damage, 0, maxDamage));
++            // 100% durability → no bar
++            if (remaining >= maxDamage) continue;
++
++            const float ratio = static_cast<float>(remaining) / static_cast<float>(maxDamage);
++
++            const float x = full.x0 + slot.x * uiWidth / surface.width;
++            const float y = full.y0 + slot.y * uiHeight / surface.height;
++            const float width = slot.size * uiWidth / surface.width;
++            const float height = slot.size * uiHeight / surface.height;
++            const float iconSize = std::max(1.0f, std::min(width, height));
++            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(iconSize)) continue;
+ 
+-                const float x = full.x0 + slot.x * uiWidth / surface.width;
+-                const float y = full.y0 + slot.y * uiHeight / surface.height;
+-                const float width = slot.size * uiWidth / surface.width;
+-                const float height = slot.size * uiHeight / surface.height;
+-                const float iconSize = std::max(1.0f, std::min(width, height));
+-                if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(iconSize)) continue;
+-
+-                // Bar sits under the item, full cell-width, short height (atlas cell is 16x16 art)
+-                const float barW = iconSize;
+-                const float barH = iconSize * (4.0f / 16.0f);
+-                const float barX = x;
+-                const float barY = y + iconSize - barH;
+-                const float uvY = static_cast<float>(frame) * frameV;
+-
+-                ClientTexture clientTex = barAtlas.getClientTexture();
+-                drawImage(context, clientTex, {barX, barY}, {barW, barH}, {0.0f, uvY}, {1.0f, frameV});
+-                flushImages(context);
+-                drewBar = true;
++            // Vanilla-style: ~13/16 wide, 2px-ish tall under the icon
++            const float barW = iconSize * (13.0f / 16.0f);
++            const float barH = std::max(2.0f, iconSize * (2.0f / 16.0f));
++            const float barX = x + (iconSize - barW) * 0.5f;
++            const float barY = y + iconSize - barH - std::max(1.0f, iconSize * (1.0f / 16.0f));
++            const float fillW = std::max(0.0f, barW * ratio);
++
++            // Background (dark)
++            fillRectangle(context, {barX, barX + barW, barY, barY + barH}, {0.0f, 0.0f, 0.0f, 0.85f});
++            // Fill: green → yellow → red
++            const float r = std::min(1.0f, 2.0f * (1.0f - ratio));
++            const float g = std::min(1.0f, 2.0f * ratio);
++            if (fillW > 0.5f) {
++                fillRectangle(context, {barX, barX + fillW, barY, barY + barH}, {r, g, 0.0f, 1.0f});
+             }
+-            (void)drewBar;
+         }
+     }
+ 

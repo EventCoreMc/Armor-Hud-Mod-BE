@@ -1,0 +1,109 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -728,17 +728,16 @@
+     bool renderedAny = false;
+ 
+     if (config.hotbarBackground && canRender) {
+-        // Each slot: load its own hotbar_N, draw, flush immediately.
+-        // Preloading into an array was ending up as all-hotbar_3 (last path wins).
++        // Position-based tiles (NOT armor-piece-based):
++        //   leftmost/topmost visible tile → hotbar_0
++        //   next → hotbar_1, then hotbar_2, then hotbar_3 for the rest.
++        // When collapse/reorder shifts pieces, art stays tied to strip index.
+         std::array<std::size_t, SlotCount> order{};
+         for (std::size_t i = 0; i < SlotCount; ++i) order[i] = i;
+         if (config.reversed) {
+             for (std::size_t i = 0; i < SlotCount / 2; ++i) std::swap(order[i], order[SlotCount - 1 - i]);
+         }
+ 
+-        TexturePtr startCapTexture = getTexture(context, ResourceLocation(HotbarStartCapPath));
+-        TexturePtr endCapTexture = getTexture(context, ResourceLocation(HotbarEndCapPath));
+-
+         struct BgRect {
+             float x;
+             float y;
+@@ -746,8 +745,9 @@
+             float h;
+         };
+         std::array<BgRect, SlotCount> rects{};
+-        std::size_t rectCount = 0;
++        std::size_t tileCount = 0;
+ 
++        // Pass 1: collect visible tile rects in strip order only
+         for (std::size_t oi = 0; oi < SlotCount; ++oi) {
+             const std::size_t i = order[oi];
+             const SlotConfig& slot = config.slots[i];
+@@ -766,44 +766,57 @@
+             if (!std::isfinite(backgroundX) || !std::isfinite(backgroundY) ||
+                 !std::isfinite(backgroundWidth) || !std::isfinite(backgroundHeight)) continue;
+ 
+-            // Visual index → hotbar_0 / hotbar_1 / hotbar_2 / hotbar_3
+-            const std::size_t texIndex = (rectCount < 3) ? rectCount : 3;
+-            const char* piecePath = HotbarPiecePaths[texIndex];
+-            ResourceLocation pieceLocation(piecePath);
+-            TexturePtr tex = getTexture(context, pieceLocation);
++            rects[tileCount] = BgRect{backgroundX, backgroundY, backgroundWidth, backgroundHeight};
++            ++tileCount;
++        }
++
++        // Pass 2: one tile → one path → draw → flush (no shared TexturePtr array)
++        for (std::size_t tile = 0; tile < tileCount; ++tile) {
++            const char* path = "textures/ui/hotbar_3";
++            if (tile == 0) path = "textures/ui/hotbar_0";
++            else if (tile == 1) path = "textures/ui/hotbar_1";
++            else if (tile == 2) path = "textures/ui/hotbar_2";
++
++            ResourceLocation location(path);
++            TexturePtr tex = getTexture(context, location);
+             if (!tex.clientTexture) {
+-                ResourceLocation fallbackLocation(HotbarTexturePath);
+-                tex = getTexture(context, fallbackLocation);
++                ResourceLocation fallback(HotbarTexturePath);
++                tex = getTexture(context, fallback);
+             }
+             if (!tex.clientTexture) continue;
+ 
+-            drawImage(context, tex.getClientTexture(), {backgroundX, backgroundY}, {backgroundWidth, backgroundHeight});
++            const BgRect& rect = rects[tile];
++            // Copy out ClientTexture before any further getTexture calls
++            ClientTexture clientTex = tex.getClientTexture();
++            drawImage(context, clientTex, {rect.x, rect.y}, {rect.w, rect.h});
+             flushImages(context);
+-
+-            rects[rectCount] = BgRect{backgroundX, backgroundY, backgroundWidth, backgroundHeight};
+-            ++rectCount;
+         }
+ 
+-        if (rectCount > 0) {
++        // Caps by strip position: start on left of first tile, end on right of last
++        // (or per-tile when spacing > 0)
++        if (tileCount > 0) {
++            TexturePtr startCapTexture = getTexture(context, ResourceLocation(HotbarStartCapPath));
++            TexturePtr endCapTexture = getTexture(context, ResourceLocation(HotbarEndCapPath));
+             const bool capsPerSlot = config.spacing > 0.0f;
+             auto capW = [](float cellH) { return std::max(3.0f, cellH * (1.0f / HotbarCellHeight)); };
+             auto blitCap = [&](TexturePtr& capTex, float cx, float cy, float cw, float ch) {
+                 if (!capTex.clientTexture) return;
+                 if (!std::isfinite(cx) || !std::isfinite(cy) || cw < 1.0f || ch < 1.0f) return;
+-                drawImage(context, capTex.getClientTexture(), {cx, cy}, {cw, ch});
++                ClientTexture clientTex = capTex.getClientTexture();
++                drawImage(context, clientTex, {cx, cy}, {cw, ch});
+                 flushImages(context);
+             };
+ 
+             if (capsPerSlot) {
+-                for (std::size_t r = 0; r < rectCount; ++r) {
+-                    const BgRect& rect = rects[r];
++                for (std::size_t t = 0; t < tileCount; ++t) {
++                    const BgRect& rect = rects[t];
+                     const float w = capW(rect.h);
+                     blitCap(startCapTexture, rect.x - w, rect.y, w, rect.h);
+                     blitCap(endCapTexture, rect.x + rect.w, rect.y, w, rect.h);
+                 }
+             } else {
+                 const BgRect& first = rects[0];
+-                const BgRect& last = rects[rectCount - 1];
++                const BgRect& last = rects[tileCount - 1];
+                 blitCap(startCapTexture, first.x - capW(first.h), first.y, capW(first.h), first.h);
+                 blitCap(endCapTexture, last.x + last.w, last.y, capW(last.h), last.h);
+             }

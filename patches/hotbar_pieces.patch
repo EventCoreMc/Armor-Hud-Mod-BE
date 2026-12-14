@@ -1,0 +1,96 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -31,7 +31,12 @@
+ constexpr float HotbarCellHeight = 22.0f;
+ constexpr float HotbarItemInsetX = 2.0f;
+ constexpr float HotbarItemInsetY = 3.0f;
+-constexpr const char* HotbarTexturePath = "textures/ui/hotbar_1";
++constexpr std::array<const char*, 4> HotbarTexturePaths{
++    "textures/ui/hotbar_0",
++    "textures/ui/hotbar_1",
++    "textures/ui/hotbar_2",
++    "textures/ui/hotbar_3"
++};
+ constexpr const char* MinecraftLibrary = "libminecraftpe.so";
+ 
+ struct RectangleArea {
+@@ -719,34 +724,52 @@
+     bool renderedAny = false;
+ 
+     if (config.hotbarBackground && canRender) {
+-        TexturePtr hotbarTexture = getTexture(context, ResourceLocation(HotbarTexturePath));
+-        if (hotbarTexture.clientTexture) {
+-            bool renderedBackground = false;
+-            for (std::size_t i = 0; i < SlotCount; ++i) {
+-                const SlotConfig& slot = config.slots[i];
+-                if (!slot.enabled || slot.size <= 0.0f || !getStackItem(stacks[i])) continue;
+-
+-                const float x = full.x0 + slot.x * uiWidth / surface.width;
+-                const float y = full.y0 + slot.y * uiHeight / surface.height;
+-                const float width = slot.size * uiWidth / surface.width;
+-                const float height = slot.size * uiHeight / surface.height;
+-                const float iconSize = std::max(1.0f, std::min(width, height));
+-                const float backgroundWidth = iconSize * HotbarCellWidth / VanillaItemSize;
+-                const float backgroundHeight = iconSize * HotbarCellHeight / VanillaItemSize;
+-                const float backgroundX = x - iconSize * HotbarItemInsetX / VanillaItemSize;
+-                const float backgroundY = y - iconSize * HotbarItemInsetY / VanillaItemSize;
+-                if (!std::isfinite(backgroundX) || !std::isfinite(backgroundY) ||
+-                    !std::isfinite(backgroundWidth) || !std::isfinite(backgroundHeight)) continue;
+-
+-                drawImage(
+-                    context,
+-                    hotbarTexture.getClientTexture(),
+-                    {backgroundX, backgroundY},
+-                    {backgroundWidth, backgroundHeight});
+-                renderedBackground = true;
+-            }
+-            if (renderedBackground) flushImages(context);
++        // Visual order matches group layout (orientation / reversed / collapse).
++        std::array<std::size_t, SlotCount> order{};
++        for (std::size_t i = 0; i < SlotCount; ++i) order[i] = i;
++        if (config.reversed) {
++            for (std::size_t i = 0; i < SlotCount / 2; ++i) std::swap(order[i], order[SlotCount - 1 - i]);
++        }
++
++        std::array<TexturePtr, 4> hotbarTextures{};
++        for (std::size_t t = 0; t < HotbarTexturePaths.size(); ++t) {
++            hotbarTextures[t] = getTexture(context, ResourceLocation(HotbarTexturePaths[t]));
++        }
++
++        bool renderedBackground = false;
++        std::size_t visualIndex = 0;
++        for (std::size_t oi = 0; oi < SlotCount; ++oi) {
++            const std::size_t i = order[oi];
++            const SlotConfig& slot = config.slots[i];
++            if (!slot.enabled || slot.size <= 0.0f || !getStackItem(stacks[i])) continue;
++            // Skip slots parked off-screen by layout
++            if (slot.x < -1000.0f || slot.y < -1000.0f) continue;
++
++            const std::size_t texIndex = std::min(visualIndex, HotbarTexturePaths.size() - 1);
++            ++visualIndex;
++            const TexturePtr& hotbarTexture = hotbarTextures[texIndex];
++            if (!hotbarTexture.clientTexture) continue;
++
++            const float x = full.x0 + slot.x * uiWidth / surface.width;
++            const float y = full.y0 + slot.y * uiHeight / surface.height;
++            const float width = slot.size * uiWidth / surface.width;
++            const float height = slot.size * uiHeight / surface.height;
++            const float iconSize = std::max(1.0f, std::min(width, height));
++            const float backgroundWidth = iconSize * HotbarCellWidth / VanillaItemSize;
++            const float backgroundHeight = iconSize * HotbarCellHeight / VanillaItemSize;
++            const float backgroundX = x - iconSize * HotbarItemInsetX / VanillaItemSize;
++            const float backgroundY = y - iconSize * HotbarItemInsetY / VanillaItemSize;
++            if (!std::isfinite(backgroundX) || !std::isfinite(backgroundY) ||
++                !std::isfinite(backgroundWidth) || !std::isfinite(backgroundHeight)) continue;
++
++            drawImage(
++                context,
++                hotbarTexture.getClientTexture(),
++                {backgroundX, backgroundY},
++                {backgroundWidth, backgroundHeight});
++            renderedBackground = true;
+         }
++        if (renderedBackground) flushImages(context);
+     }
+ 
+     if (itemRenderer && canRender && itemStackBaseGetRawNameId) {

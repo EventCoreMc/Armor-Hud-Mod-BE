@@ -1,0 +1,114 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -37,6 +37,10 @@
+     "textures/ui/hotbar_2",
+     "textures/ui/hotbar_3"
+ };
++constexpr const char* HotbarStartCapPath = "textures/ui/hotbar_start_cap";
++constexpr const char* HotbarEndCapPath = "textures/ui/hotbar_end_cap";
++// Vanilla start/end caps are narrower than a full hotbar cell (~11px vs 20px at base scale).
++constexpr float HotbarCapWidth = 11.0f;
+ constexpr const char* MinecraftLibrary = "libminecraftpe.so";
+ 
+ struct RectangleArea {
+@@ -735,21 +739,26 @@
+         for (std::size_t t = 0; t < HotbarTexturePaths.size(); ++t) {
+             hotbarTextures[t] = getTexture(context, ResourceLocation(HotbarTexturePaths[t]));
+         }
++        const TexturePtr startCapTexture = getTexture(context, ResourceLocation(HotbarStartCapPath));
++        const TexturePtr endCapTexture = getTexture(context, ResourceLocation(HotbarEndCapPath));
++
++        struct BgRect {
++            float x;
++            float y;
++            float w;
++            float h;
++            float iconSize;
++            std::size_t texIndex;
++        };
++        std::array<BgRect, SlotCount> rects{};
++        std::size_t rectCount = 0;
+ 
+-        bool renderedBackground = false;
+-        std::size_t visualIndex = 0;
+         for (std::size_t oi = 0; oi < SlotCount; ++oi) {
+             const std::size_t i = order[oi];
+             const SlotConfig& slot = config.slots[i];
+             if (!slot.enabled || slot.size <= 0.0f || !getStackItem(stacks[i])) continue;
+-            // Skip slots parked off-screen by layout
+             if (slot.x < -1000.0f || slot.y < -1000.0f) continue;
+ 
+-            const std::size_t texIndex = std::min(visualIndex, HotbarTexturePaths.size() - 1);
+-            ++visualIndex;
+-            const TexturePtr& hotbarTexture = hotbarTextures[texIndex];
+-            if (!hotbarTexture.clientTexture) continue;
+-
+             const float x = full.x0 + slot.x * uiWidth / surface.width;
+             const float y = full.y0 + slot.y * uiHeight / surface.height;
+             const float width = slot.size * uiWidth / surface.width;
+@@ -762,13 +771,63 @@
+             if (!std::isfinite(backgroundX) || !std::isfinite(backgroundY) ||
+                 !std::isfinite(backgroundWidth) || !std::isfinite(backgroundHeight)) continue;
+ 
++            const std::size_t texIndex = std::min(rectCount, HotbarTexturePaths.size() - 1);
++            rects[rectCount] = BgRect{
++                backgroundX,
++                backgroundY,
++                backgroundWidth,
++                backgroundHeight,
++                iconSize,
++                texIndex
++            };
++            ++rectCount;
++        }
++
++        bool renderedBackground = false;
++        for (std::size_t r = 0; r < rectCount; ++r) {
++            const BgRect& rect = rects[r];
++            const TexturePtr& hotbarTexture = hotbarTextures[rect.texIndex];
++            if (!hotbarTexture.clientTexture) continue;
+             drawImage(
+                 context,
+                 hotbarTexture.getClientTexture(),
+-                {backgroundX, backgroundY},
+-                {backgroundWidth, backgroundHeight});
++                {rect.x, rect.y},
++                {rect.w, rect.h});
+             renderedBackground = true;
+         }
++
++        // Caps only when hotbar backgrounds are on (this whole block).
++        // spacing <= 0: one start on the left of the strip, one end on the right.
++        // spacing > 0: each piece gets its own start (left) and end (right).
++        if (rectCount > 0) {
++            const bool capsPerSlot = config.spacing > 0.0f;
++            auto drawCap = [&](const TexturePtr& texture, float capX, float capY, float capW, float capH) {
++                if (!texture.clientTexture) return;
++                if (!std::isfinite(capX) || !std::isfinite(capY) || !std::isfinite(capW) || !std::isfinite(capH)) return;
++                drawImage(context, texture.getClientTexture(), {capX, capY}, {capW, capH});
++                renderedBackground = true;
++            };
++
++            if (capsPerSlot) {
++                for (std::size_t r = 0; r < rectCount; ++r) {
++                    const BgRect& rect = rects[r];
++                    const float capW = rect.iconSize * HotbarCapWidth / VanillaItemSize;
++                    const float capH = rect.h;
++                    drawCap(startCapTexture, rect.x - capW, rect.y, capW, capH);
++                    drawCap(endCapTexture, rect.x + rect.w, rect.y, capW, capH);
++                }
++            } else {
++                const BgRect& first = rects[0];
++                const BgRect& last = rects[rectCount - 1];
++                const float capW = first.iconSize * HotbarCapWidth / VanillaItemSize;
++                const float capH = first.h;
++                drawCap(startCapTexture, first.x - capW, first.y, capW, capH);
++                const float endCapW = last.iconSize * HotbarCapWidth / VanillaItemSize;
++                const float endCapH = last.h;
++                drawCap(endCapTexture, last.x + last.w, last.y, endCapW, endCapH);
++            }
++        }
++
+         if (renderedBackground) flushImages(context);
+     }
+ 

@@ -1,0 +1,75 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -18,6 +18,7 @@
+ #include <memory>
+ #include <string>
+ #include <string_view>
++#include <utility>
+ #include <vector>
+ 
+ namespace {
+@@ -39,8 +40,9 @@
+ };
+ constexpr const char* HotbarStartCapPath = "textures/ui/hotbar_start_cap";
+ constexpr const char* HotbarEndCapPath = "textures/ui/hotbar_end_cap";
+-// Vanilla start/end caps are narrower than a full hotbar cell (~11px vs 20px at base scale).
+-constexpr float HotbarCapWidth = 11.0f;
++// Vanilla HUD uses logical size [1, 22] for caps (see hud_screen.json $cap_image_size).
++constexpr float HotbarCapBaseWidth = 1.0f;
++constexpr float HotbarCapBaseHeight = 22.0f;
+ constexpr const char* MinecraftLibrary = "libminecraftpe.so";
+ 
+ struct RectangleArea {
+@@ -799,32 +801,42 @@
+         // Caps only when hotbar backgrounds are on (this whole block).
+         // spacing <= 0: one start on the left of the strip, one end on the right.
+         // spacing > 0: each piece gets its own start (left) and end (right).
++        // Vanilla cap logical size is [1, 22] relative to a [20, 22] cell.
+         if (rectCount > 0) {
+             const bool capsPerSlot = config.spacing > 0.0f;
++            // Prefer dedicated cap textures; fall back to a hotbar cell if missing.
++            const TexturePtr& startTex = startCapTexture.clientTexture ? startCapTexture : hotbarTextures[0];
++            const TexturePtr& endTex = endCapTexture.clientTexture ? endCapTexture : hotbarTextures[0];
++
+             auto drawCap = [&](const TexturePtr& texture, float capX, float capY, float capW, float capH) {
+                 if (!texture.clientTexture) return;
+                 if (!std::isfinite(capX) || !std::isfinite(capY) || !std::isfinite(capW) || !std::isfinite(capH)) return;
++                if (capW < 1.0f || capH < 1.0f) return;
+                 drawImage(context, texture.getClientTexture(), {capX, capY}, {capW, capH});
+                 renderedBackground = true;
+             };
+ 
++            auto capSizeFor = [](const BgRect& rect) {
++                // Match cell height; width keeps vanilla 1:22 aspect, min ~2px so it stays visible.
++                const float capH = rect.h;
++                const float capW = std::max(2.0f, capH * (HotbarCapBaseWidth / HotbarCapBaseHeight));
++                return std::pair<float, float>{capW, capH};
++            };
++
+             if (capsPerSlot) {
+                 for (std::size_t r = 0; r < rectCount; ++r) {
+                     const BgRect& rect = rects[r];
+-                    const float capW = rect.iconSize * HotbarCapWidth / VanillaItemSize;
+-                    const float capH = rect.h;
+-                    drawCap(startCapTexture, rect.x - capW, rect.y, capW, capH);
+-                    drawCap(endCapTexture, rect.x + rect.w, rect.y, capW, capH);
++                    const auto [capW, capH] = capSizeFor(rect);
++                    drawCap(startTex, rect.x - capW, rect.y, capW, capH);
++                    drawCap(endTex, rect.x + rect.w, rect.y, capW, capH);
+                 }
+             } else {
+                 const BgRect& first = rects[0];
+                 const BgRect& last = rects[rectCount - 1];
+-                const float capW = first.iconSize * HotbarCapWidth / VanillaItemSize;
+-                const float capH = first.h;
+-                drawCap(startCapTexture, first.x - capW, first.y, capW, capH);
+-                const float endCapW = last.iconSize * HotbarCapWidth / VanillaItemSize;
+-                const float endCapH = last.h;
+-                drawCap(endCapTexture, last.x + last.w, last.y, endCapW, endCapH);
++                const auto [capW, capH] = capSizeFor(first);
++                drawCap(startTex, first.x - capW, first.y, capW, capH);
++                const auto [endCapW, endCapH] = capSizeFor(last);
++                drawCap(endTex, last.x + last.w, last.y, endCapW, endCapH);
+             }
+         }
+ 

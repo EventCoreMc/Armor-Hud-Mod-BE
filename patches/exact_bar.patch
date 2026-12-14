@@ -1,0 +1,52 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -987,7 +987,18 @@
+             const int remaining = std::max(0, maxDamage - std::clamp(damage, 0, maxDamage));
+             if (remaining >= maxDamage) continue;
+ 
+-            const float ratio = static_cast<float>(remaining) / static_cast<float>(maxDamage);
++            // Exact atlas look without loading the PNG:
++            // atlas is a 13x2 bar (color on top row, black bottom), 14 frames.
++            int frame = 0;
++            if (remaining > 0) {
++                frame = static_cast<int>(std::lround(
++                    static_cast<double>(remaining) / static_cast<double>(maxDamage) * 13.0));
++                frame = std::clamp(frame, 1, 13);
++            }
++
++            // Exact RGB sampled from durability_bar_atlas.png fill pixels
++            static constexpr float kR[14] = { 0.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 0.8118f, 0.6863f, 0.4980f, 0.3725f, 0.1843f, 0.0588f };
++            static constexpr float kG[14] = { 0.0000f, 0.1216f, 0.2471f, 0.4353f, 0.5608f, 0.7490f, 0.8745f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f, 1.0000f };
+ 
+             const float x = full.x0 + slot.x * uiWidth / surface.width;
+             const float y = full.y0 + slot.y * uiHeight / surface.height;
+@@ -996,17 +1007,22 @@
+             const float iconSize = std::max(1.0f, std::min(width, height));
+             if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(iconSize)) continue;
+ 
++            // Atlas layout: cols 2-14 (13px), rows 13-14 (2px) inside 16x16 cell
+             const float barW = iconSize * (13.0f / 16.0f);
+             const float barH = std::max(2.0f, iconSize * (2.0f / 16.0f));
+-            const float barX = x + (iconSize - barW) * 0.5f;
+-            const float barY = y + iconSize - barH - std::max(1.0f, iconSize * (1.0f / 16.0f));
+-            const float fillW = std::max(0.0f, barW * ratio);
++            const float barX = x + iconSize * (2.0f / 16.0f);
++            const float barY = y + iconSize * (13.0f / 16.0f);
++            const float rowH = barH * 0.5f;
++            const float fillW = (frame <= 0) ? 0.0f : barW * (static_cast<float>(frame) / 13.0f);
+ 
+-            fillRectangle(context, {barX, barX + barW, barY, barY + barH}, {0.0f, 0.0f, 0.0f, 0.9f});
+-            const float r = std::min(1.0f, 2.0f * (1.0f - ratio));
+-            const float g = std::min(1.0f, 2.0f * ratio);
++            // Bottom row: full black (atlas row 14)
++            fillRectangle(context, {barX, barX + barW, barY + rowH, barY + barH}, {0.0f, 0.0f, 0.0f, 1.0f});
++            // Top row: black track + colored fill (atlas row 13)
++            fillRectangle(context, {barX, barX + barW, barY, barY + rowH}, {0.0f, 0.0f, 0.0f, 1.0f});
+             if (fillW > 0.5f) {
+-                fillRectangle(context, {barX, barX + fillW, barY, barY + barH}, {r, g, 0.0f, 1.0f});
++                fillRectangle(context,
++                    {barX, barX + fillW, barY, barY + rowH},
++                    {kR[frame], kG[frame], 0.0f, 1.0f});
+             }
+         }
+     }

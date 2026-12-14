@@ -1,0 +1,164 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -414,7 +414,8 @@
+ void ArmorHudModule::onMenuRegistered() {
+     using namespace pl::modmenu;
+     ConfigSchemaBuilder schema;
+-    schema.defaultCategory("equipment")
++    schema.defaultCategory("layout")
++        .category("layout", "Layout", "Group orientation, spacing, and empty-slot behaviour")
+         .category("equipment", "Equipment", "Choose visible items and their sizes")
+         .category("durability", "Durability", "Choose which items show durability and what it contains")
+         .category("text", "Text", "Position and style of durability labels")
+@@ -453,6 +454,34 @@
+         {"m_leggings", "Leggings"}, {"m_boots", "Boots"},
+         {"m_offhand", "Offhand"}, {"m_mainhand", "Main Hand"}
+     };
++
++    section("group_layout", "Group Layout", "layout");
++    {
++        auto orient = node("m_orientation", "Orientation", "layout", ConfigControlTypeV2::Choice);
++        orient.section = "group_layout";
++        orient.choiceStyle = ConfigChoiceStyleV2::Chips;
++        orient.options.push_back({"0", "Vertical", {}, "0"});
++        orient.options.push_back({"1", "Horizontal", {}, "1"});
++        orient.defaultValue = "0";
++        schema.node(std::move(orient));
++    }
++    slider("hudGroupPosX", "Group X", "layout", "group_layout", "0", "4000");
++    slider("hudGroupPosY", "Group Y", "layout", "group_layout", "0", "4000");
++    slider("m_uniformSize", "Slot Size", "layout", "group_layout", "8", "128");
++    slider("m_spacing", "Spacing", "layout", "group_layout", "0", "64");
++    {
++        auto rev = node("m_reversed", "Reversed Order", "layout", ConfigControlTypeV2::Toggle);
++        rev.section = "group_layout";
++        rev.defaultValue = "false";
++        schema.node(std::move(rev));
++    }
++    {
++        auto col = node("m_collapseEmpty", "Collapse Empty Slots", "layout", ConfigControlTypeV2::Toggle);
++        col.section = "group_layout";
++        col.defaultValue = "false";
++        schema.node(std::move(col));
++    }
++
+     section("visible_items", "Visible Items", "equipment");
+     auto equipment = node("equipment_slots", "Show Items", "equipment", ConfigControlTypeV2::ToggleGroup);
+     equipment.key.clear();
+@@ -545,6 +574,46 @@
+     pl::modmenu::submitHudEditorElements(moduleId, std::span<const pl::modmenu::HudEditorElement>{});
+ }
+ 
++
++void ArmorHudModule::applyGroupLayout(ConfigSnapshot& config, const std::array<bool, 6>& hasItem) {
++    std::array<std::size_t, SlotCount> order{};
++    for (std::size_t i = 0; i < SlotCount; ++i) order[i] = i;
++    if (config.reversed) {
++        for (std::size_t i = 0; i < SlotCount / 2; ++i) std::swap(order[i], order[SlotCount - 1 - i]);
++    }
++
++    const bool vertical = config.orientation == 0;
++    float cursorX = config.groupX;
++    float cursorY = config.groupY;
++
++    for (std::size_t i = 0; i < SlotCount; ++i) {
++        config.slots[i].x = -10000.0f;
++        config.slots[i].y = -10000.0f;
++        if (config.uniformSize > 0.0f) config.slots[i].size = config.uniformSize;
++    }
++
++    for (std::size_t oi = 0; oi < SlotCount; ++oi) {
++        const std::size_t i = order[oi];
++        auto& slot = config.slots[i];
++        if (!slot.enabled) continue;
++        if (config.collapseEmpty && !hasItem[i]) continue;
++        if (slot.size <= 0.0f) continue;
++
++        const float cellW = config.hotbarBackground
++            ? slot.size * HotbarCellWidth / VanillaItemSize
++            : slot.size;
++        const float cellH = config.hotbarBackground
++            ? slot.size * HotbarCellHeight / VanillaItemSize
++            : slot.size;
++
++        slot.x = cursorX;
++        slot.y = cursorY;
++
++        if (vertical) cursorY += cellH + config.spacing;
++        else cursorX += cellW + config.spacing;
++    }
++}
++
+ ArmorHudModule::ConfigSnapshot ArmorHudModule::snapshotConfig() const {
+     std::lock_guard lock(m_configMutex);
+     return {
+@@ -570,7 +639,14 @@
+         m_snapThreshold,
+         (m_snapToGrid ? pl::modmenu::HudSnapGrid : pl::modmenu::HudSnapNone) |
+             (m_snapToElements ? pl::modmenu::HudSnapElements : pl::modmenu::HudSnapNone) |
+-            (m_snapToScreenCenter ? pl::modmenu::HudSnapScreenCenter : pl::modmenu::HudSnapNone)
++            (m_snapToScreenCenter ? pl::modmenu::HudSnapScreenCenter : pl::modmenu::HudSnapNone),
++        hudGroupPosX,
++        hudGroupPosY,
++        m_orientation,
++        m_spacing,
++        m_reversed,
++        m_collapseEmpty,
++        m_uniformSize
+     };
+ }
+ 
+@@ -620,8 +696,11 @@
+         return;
+     }
+ 
+-    const ConfigSnapshot config = snapshotConfig();
++    ConfigSnapshot config = snapshotConfig();
+     const auto stacks = getHudStacks(localPlayer);
++    std::array<bool, SlotCount> hasItems{};
++    for (std::size_t i = 0; i < SlotCount; ++i) hasItems[i] = getStackItem(stacks[i]) != nullptr;
++    applyGroupLayout(config, hasItems);
+     const pl::modmenu::HudSurfaceSize surface = pl::modmenu::getHudSurfaceSize();
+     const RectangleArea full = getFullClippingRectangle(context);
+     const bool canRender = surface.width > 0.0f && surface.height > 0.0f && validRectangle(full);
+@@ -754,7 +833,11 @@
+ void ArmorHudModule::onFrame() {
+     if (!enabled) return;
+ 
+-    const ConfigSnapshot config = snapshotConfig();
++    ConfigSnapshot config = snapshotConfig();
++    std::array<bool, SlotCount> hasItems{};
++    for (std::size_t i = 0; i < SlotCount; ++i)
++        hasItems[i] = m_runtime[i].hasItem.load(std::memory_order_acquire);
++    applyGroupLayout(config, hasItems);
+     submitEditorElements(config);
+ 
+     std::vector<pl::modmenu::DrawCommand> commands;
+@@ -858,6 +941,13 @@
+     if (j.contains("m_mainhandSize")) m_mainhandSize = std::clamp(j["m_mainhandSize"].get<float>(), 8.0f, 100.0f);
+ 
+     if (j.contains("m_hotbarBackground")) m_hotbarBackground = j["m_hotbarBackground"].get<bool>();
++    if (j.contains("hudGroupPosX")) hudGroupPosX = std::clamp(j["hudGroupPosX"].get<float>(), 0.0f, 4000.0f);
++    if (j.contains("hudGroupPosY")) hudGroupPosY = std::clamp(j["hudGroupPosY"].get<float>(), 0.0f, 4000.0f);
++    if (j.contains("m_orientation")) m_orientation = j["m_orientation"].get<int>() == 1 ? 1 : 0;
++    if (j.contains("m_spacing")) m_spacing = std::clamp(j["m_spacing"].get<float>(), 0.0f, 64.0f);
++    if (j.contains("m_reversed")) m_reversed = j["m_reversed"].get<bool>();
++    if (j.contains("m_collapseEmpty")) m_collapseEmpty = j["m_collapseEmpty"].get<bool>();
++    if (j.contains("m_uniformSize")) m_uniformSize = std::clamp(j["m_uniformSize"].get<float>(), 8.0f, 128.0f);
+     if (j.contains("m_showDamage")) m_showDamage = j["m_showDamage"].get<bool>();
+     if (j.contains("m_showRemaining")) m_showRemaining = j["m_showRemaining"].get<bool>();
+     if (j.contains("m_showMaxDurability")) m_showMaxDurability = j["m_showMaxDurability"].get<bool>();
+@@ -923,6 +1013,13 @@
+     j["m_mainhandSize"] = m_mainhandSize;
+ 
+     j["m_hotbarBackground"] = m_hotbarBackground;
++    j["hudGroupPosX"] = hudGroupPosX;
++    j["hudGroupPosY"] = hudGroupPosY;
++    j["m_orientation"] = m_orientation;
++    j["m_spacing"] = m_spacing;
++    j["m_reversed"] = m_reversed;
++    j["m_collapseEmpty"] = m_collapseEmpty;
++    j["m_uniformSize"] = m_uniformSize;
+     j["m_showDamage"] = m_showDamage;
+     j["m_showRemaining"] = m_showRemaining;
+     j["m_showMaxDurability"] = m_showMaxDurability;

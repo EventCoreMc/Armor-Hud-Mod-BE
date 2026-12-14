@@ -1,0 +1,86 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -351,8 +351,14 @@
+     auto* nodeBytes = reinterpret_cast<std::byte*>(node);
+     const auto type = *reinterpret_cast<const std::uint32_t*>(
+         nodeBytes + armor_durability_status::sdk::offsets::ShulkerPreview::NbtNodeType);
+-    if (type != 3) return 0;
++    // TAG_Short = 2, TAG_Int = 3 (Damage can be either depending on version/stack)
++    if (type != 2 && type != 3) return 0;
+ 
++    if (type == 2) {
++        const auto damage = *reinterpret_cast<const std::int16_t*>(
++            nodeBytes + armor_durability_status::sdk::offsets::ShulkerPreview::NbtNodeNumericValue);
++        return std::max(0, static_cast<int>(damage));
++    }
+     const auto damage = *reinterpret_cast<const std::int32_t*>(
+         nodeBytes + armor_durability_status::sdk::offsets::ShulkerPreview::NbtNodeNumericValue);
+     return std::max(0, static_cast<int>(damage));
+@@ -970,8 +976,8 @@
+         renderedAny = true;
+     }
+ 
+-    // Durability bars drawn only in the .so (fillRectangle) — no resource pack.
+-    // Hidden at 100% remaining.
++    // Durability bars (no resource pack): solid fill via fillRectangle.
++    // Hidden only at full durability. Uses same frame colors as the hi atlas.
+     if (canRender) {
+         for (std::size_t i = 0; i < SlotCount; ++i) {
+             const SlotConfig& slot = config.slots[i];
+@@ -985,22 +991,22 @@
+             if (maxDamage <= 0) continue;
+ 
+             const int remaining = std::max(0, maxDamage - std::clamp(damage, 0, maxDamage));
++            // Full durability → no bar
+             if (remaining >= maxDamage) continue;
+ 
+-            // Same frame logic as the hi atlas (14 frames, 0 = empty, 13 = nearly full)
+-            int frame = 0;
++            int frame = 1;
+             if (remaining > 0) {
+                 frame = static_cast<int>(std::lround(
+                     static_cast<double>(remaining) / static_cast<double>(maxDamage) * 13.0));
+                 frame = std::clamp(frame, 1, 13);
+             }
+ 
+-            // Colors sampled from durability_bar_atlas.png frames 1..13 (no texture used)
+-            static constexpr float kAtlasR[14] = {
++            // Exact RGB from durability_bar_atlas.png
++            static constexpr float kR[14] = {
+                 0.f, 1.000f, 1.000f, 1.000f, 1.000f, 1.000f, 1.000f, 1.000f,
+                 0.812f, 0.686f, 0.498f, 0.373f, 0.184f, 0.059f
+             };
+-            static constexpr float kAtlasG[14] = {
++            static constexpr float kG[14] = {
+                 0.f, 0.122f, 0.247f, 0.435f, 0.561f, 0.749f, 0.875f, 1.000f,
+                 1.000f, 1.000f, 1.000f, 1.000f, 1.000f, 1.000f
+             };
+@@ -1012,20 +1018,19 @@
+             const float iconSize = std::max(1.0f, std::min(width, height));
+             if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(iconSize)) continue;
+ 
+-            // 13/16 wide track like the atlas bar; height ~2/16
+-            const float barW = iconSize * (13.0f / 16.0f);
+-            const float barH = std::max(2.0f, iconSize * (2.0f / 16.0f));
++            // Slightly taller than atlas (easier to see on mobile)
++            const float barW = iconSize * (14.0f / 16.0f);
++            const float barH = std::max(3.0f, iconSize * (3.0f / 16.0f));
+             const float barX = x + (iconSize - barW) * 0.5f;
+-            const float barY = y + iconSize - barH - std::max(1.0f, iconSize * (1.0f / 16.0f));
+-            // Fill width steps with frame (1..13), matching atlas pixel columns
+-            const float fillW = (frame <= 0) ? 0.0f : barW * (static_cast<float>(frame) / 13.0f);
++            const float barY = y + iconSize - barH;
++            const float fillW = barW * (static_cast<float>(frame) / 13.0f);
+ 
+-            // Dark track
+-            fillRectangle(context, {barX, barX + barW, barY, barY + barH}, {0.0f, 0.0f, 0.0f, 0.95f});
++            // Black track + colored fill (fillRectangle)
++            fillRectangle(context, {barX, barX + barW, barY, barY + barH}, {0.0f, 0.0f, 0.0f, 1.0f});
+             if (fillW > 0.5f) {
+                 fillRectangle(context,
+                     {barX, barX + fillW, barY, barY + barH},
+-                    {kAtlasR[frame], kAtlasG[frame], 0.0f, 1.0f});
++                    {kR[frame], kG[frame], 0.0f, 1.0f});
+             }
+         }
+     }

@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "armor_durability_status",
+  "version": "1.0.0-beta",
+  "minecraft_versions": [
+    "1.26.6X.X"
+  ],
+  "info": {
+    "name": "Armor Durability Status",
+    "author": "EventCoreMc",
+    "description": "A lightweight and optimised native mod that displays the armor and hands' durability in the hud",
+    "homepage_url": "https://github.com/theohnepixel1-blip/BedrockTools",
+    "icon": "assets/bedrocktools.png",
+    "tags": [
+      "HUD",
+      "Armor",
+      "Utility"
+    ]
+  },
+  "release_assets": {
+    "include": [
+      "*.levipack",
+      "*.so"
+    ],
+    "labels": {
+      "ArmorDurabilityStatus.levipack": "LeviPack",
+      "libArmorDurabilityStatus.so": "Native library"
+    }
+  }
+}

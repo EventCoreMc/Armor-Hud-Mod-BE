@@ -1,0 +1,109 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -728,7 +728,8 @@
+     bool renderedAny = false;
+ 
+     if (config.hotbarBackground && canRender) {
+-        // Original BedrockTools slot blit, with dynamic hotbar_0..3 by visual order + start/end caps.
++        // Original BedrockTools blit path. Flush after every textured quad so the UI
++        // batcher cannot reuse the first bound texture (which made every slot look like hotbar_0).
+         std::array<std::size_t, SlotCount> order{};
+         for (std::size_t i = 0; i < SlotCount; ++i) order[i] = i;
+         if (config.reversed) {
+             for (std::size_t i = 0; i < SlotCount / 2; ++i) std::swap(order[i], order[SlotCount - 1 - i]);
+         }
+@@ -751,9 +752,16 @@
+         };
+         std::array<BgRect, SlotCount> rects{};
+         std::size_t rectCount = 0;
+-        bool renderedBackground = false;
+ 
+-        // Same math as original BedrockTools armorhud
++        auto blitOne = [&](const TexturePtr& texture, float px, float py, float pw, float ph) {
++            if (!texture.clientTexture) return false;
++            if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pw) || !std::isfinite(ph)) return false;
++            if (pw < 1.0f || ph < 1.0f) return false;
++            drawImage(context, texture.getClientTexture(), {px, py}, {pw, ph});
++            flushImages(context); // critical: one texture per batch
++            return true;
++        };
++
+         for (std::size_t oi = 0; oi < SlotCount; ++oi) {
+             const std::size_t i = order[oi];
+             const SlotConfig& slot = config.slots[i];
+@@ -772,57 +780,40 @@
+             if (!std::isfinite(backgroundX) || !std::isfinite(backgroundY) ||
+                 !std::isfinite(backgroundWidth) || !std::isfinite(backgroundHeight)) continue;
+ 
++            // Dynamic piece by visual index: 0→hotbar_0, 1→hotbar_1, 2→hotbar_2, 3+→hotbar_3
+             const std::size_t texIndex = std::min(rectCount, HotbarPiecePaths.size() - 1);
+-            TexturePtr tex = pieceTextures[texIndex].clientTexture ? pieceTextures[texIndex] : fallbackTexture;
+-            if (!tex.clientTexture) continue;
++            TexturePtr tex = pieceTextures[texIndex];
++            if (!tex.clientTexture) tex = fallbackTexture;
++            if (!blitOne(tex, backgroundX, backgroundY, backgroundWidth, backgroundHeight)) continue;
+ 
+-            drawImage(
+-                context,
+-                tex.getClientTexture(),
+-                {backgroundX, backgroundY},
+-                {backgroundWidth, backgroundHeight});
+-            renderedBackground = true;
+             rects[rectCount] = BgRect{backgroundX, backgroundY, backgroundWidth, backgroundHeight};
+             ++rectCount;
+         }
+-        if (renderedBackground) flushImages(context);
+ 
+-        // Caps only with hotbar background on. Left=start, right=end.
+-        // spacing > 0: each slot; spacing == 0: whole strip ends only.
+-        if (rectCount > 0 && (startCapTexture.clientTexture || endCapTexture.clientTexture)) {
++        // Caps: left=start, right=end. Wider than vanilla 1px so they stay visible when scaled.
++        // spacing > 0 → each slot; spacing == 0 → strip ends only.
++        if (rectCount > 0) {
+             const bool capsPerSlot = config.spacing > 0.0f;
+-            bool drewCap = false;
+-            // Vanilla: cell 20x22, cap 1x22 → cap width scales with cell height
+-            auto capWidth = [](float cellH) { return std::max(1.0f, cellH * (1.0f / HotbarCellHeight)); };
++            // ~10% of cell width, min 3px — still cap-like but visible
++            auto capW = [](float cellW, float cellH) {
++                return std::max(3.0f, std::max(cellW * 0.1f, cellH * (1.0f / HotbarCellHeight)));
++            };
+ 
+             if (capsPerSlot) {
+                 for (std::size_t r = 0; r < rectCount; ++r) {
+                     const BgRect& rect = rects[r];
+-                    const float w = capWidth(rect.h);
+-                    if (startCapTexture.clientTexture) {
+-                        drawImage(context, startCapTexture.getClientTexture(), {rect.x - w, rect.y}, {w, rect.h});
+-                        drewCap = true;
+-                    }
+-                    if (endCapTexture.clientTexture) {
+-                        drawImage(context, endCapTexture.getClientTexture(), {rect.x + rect.w, rect.y}, {w, rect.h});
+-                        drewCap = true;
+-                    }
++                    const float w = capW(rect.w, rect.h);
++                    blitOne(startCapTexture, rect.x - w, rect.y, w, rect.h);
++                    blitOne(endCapTexture, rect.x + rect.w, rect.y, w, rect.h);
+                 }
+             } else {
+                 const BgRect& first = rects[0];
+                 const BgRect& last = rects[rectCount - 1];
+-                const float w0 = capWidth(first.h);
+-                const float w1 = capWidth(last.h);
+-                if (startCapTexture.clientTexture) {
+-                    drawImage(context, startCapTexture.getClientTexture(), {first.x - w0, first.y}, {w0, first.h});
+-                    drewCap = true;
+-                }
+-                if (endCapTexture.clientTexture) {
+-                    drawImage(context, endCapTexture.getClientTexture(), {last.x + last.w, last.y}, {w1, last.h});
+-                    drewCap = true;
+-                }
++                const float w0 = capW(first.w, first.h);
++                const float w1 = capW(last.w, last.h);
++                blitOne(startCapTexture, first.x - w0, first.y, w0, first.h);
++                blitOne(endCapTexture, last.x + last.w, last.y, w1, last.h);
+             }
+-            if (drewCap) flushImages(context);
+         }
+     }
+ 

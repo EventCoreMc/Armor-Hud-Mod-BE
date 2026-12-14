@@ -1,0 +1,99 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -41,10 +40,6 @@
+ };
+ constexpr const char* HotbarStartCapPath = "textures/ui/hotbar_start_cap";
+ constexpr const char* HotbarEndCapPath = "textures/ui/hotbar_end_cap";
+-// Bundled in levipack via resources/minecraft_resource_packs/ads_durability_bars/
+-constexpr const char* DurabilityBarAtlasPath = "textures/ui/icons/durability_bar_atlas";
+-constexpr int DurabilityBarFrameCount = 14;
+-constexpr int DurabilityBarMaxFrame = 13;
+ constexpr const char* MinecraftLibrary = "libminecraftpe.so";
+ 
+ struct RectangleArea {
+@@ -965,50 +960,43 @@
+         renderedAny = true;
+     }
+ 
+-    // Durability bars from atlas bundled inside the .levipack
+-    // (resources/minecraft_resource_packs/ads_durability_bars/). Hidden at 100%.
++    // Durability bars drawn only in the .so (fillRectangle) — no resource pack.
++    // Hidden at 100% remaining.
+     if (canRender) {
+-        TexturePtr barAtlas = getTexture(context, ResourceLocation(DurabilityBarAtlasPath));
+-        if (barAtlas.clientTexture) {
+-            const float frameV = 1.0f / static_cast<float>(DurabilityBarFrameCount);
+-            for (std::size_t i = 0; i < SlotCount; ++i) {
+-                const SlotConfig& slot = config.slots[i];
+-                void* stack = stacks[i];
+-                void* item = getStackItem(stack);
+-                if (!slot.enabled || !item || slot.size <= 0.0f) continue;
+-                if (slot.x < -1000.0f || slot.y < -1000.0f) continue;
+-
+-                const int damage = std::max(0, getStackDamage(stack));
+-                const int maxDamage = std::max(0, static_cast<int>(getMaxDamage(item)));
+-                if (maxDamage <= 0) continue;
+-
+-                const int remaining = std::max(0, maxDamage - std::clamp(damage, 0, maxDamage));
+-                // 100% durability → no bar
+-                if (remaining >= maxDamage) continue;
+-
+-                int frame = 0;
+-                if (remaining > 0) {
+-                    frame = static_cast<int>(std::lround(
+-                        static_cast<double>(remaining) / static_cast<double>(maxDamage) * DurabilityBarMaxFrame));
+-                    frame = std::clamp(frame, 1, DurabilityBarMaxFrame);
+-                }
++        for (std::size_t i = 0; i < SlotCount; ++i) {
++            const SlotConfig& slot = config.slots[i];
++            void* stack = stacks[i];
++            void* item = getStackItem(stack);
++            if (!slot.enabled || !item || slot.size <= 0.0f) continue;
++            if (slot.x < -1000.0f || slot.y < -1000.0f) continue;
++
++            const int damage = std::max(0, getStackDamage(stack));
++            const int maxDamage = std::max(0, static_cast<int>(getMaxDamage(item)));
++            if (maxDamage <= 0) continue;
++
++            const int remaining = std::max(0, maxDamage - std::clamp(damage, 0, maxDamage));
++            if (remaining >= maxDamage) continue;
++
++            const float ratio = static_cast<float>(remaining) / static_cast<float>(maxDamage);
++
++            const float x = full.x0 + slot.x * uiWidth / surface.width;
++            const float y = full.y0 + slot.y * uiHeight / surface.height;
++            const float width = slot.size * uiWidth / surface.width;
++            const float height = slot.size * uiHeight / surface.height;
++            const float iconSize = std::max(1.0f, std::min(width, height));
++            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(iconSize)) continue;
+ 
+-                const float x = full.x0 + slot.x * uiWidth / surface.width;
+-                const float y = full.y0 + slot.y * uiHeight / surface.height;
+-                const float width = slot.size * uiWidth / surface.width;
+-                const float height = slot.size * uiHeight / surface.height;
+-                const float iconSize = std::max(1.0f, std::min(width, height));
+-                if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(iconSize)) continue;
+-
+-                const float barW = iconSize;
+-                const float barH = iconSize * (4.0f / 16.0f);
+-                const float barX = x;
+-                const float barY = y + iconSize - barH;
+-                const float uvY = static_cast<float>(frame) * frameV;
+-
+-                ClientTexture clientTex = barAtlas.getClientTexture();
+-                drawImage(context, clientTex, {barX, barY}, {barW, barH}, {0.0f, uvY}, {1.0f, frameV});
+-                flushImages(context);
++            const float barW = iconSize * (13.0f / 16.0f);
++            const float barH = std::max(2.0f, iconSize * (2.0f / 16.0f));
++            const float barX = x + (iconSize - barW) * 0.5f;
++            const float barY = y + iconSize - barH - std::max(1.0f, iconSize * (1.0f / 16.0f));
++            const float fillW = std::max(0.0f, barW * ratio);
++
++            fillRectangle(context, {barX, barX + barW, barY, barY + barH}, {0.0f, 0.0f, 0.0f, 0.9f});
++            const float r = std::min(1.0f, 2.0f * (1.0f - ratio));
++            const float g = std::min(1.0f, 2.0f * ratio);
++            if (fillW > 0.5f) {
++                fillRectangle(context, {barX, barX + fillW, barY, barY + barH}, {r, g, 0.0f, 1.0f});
+             }
+         }
+     }

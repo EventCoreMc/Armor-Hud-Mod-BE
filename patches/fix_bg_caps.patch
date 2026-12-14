@@ -1,0 +1,161 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -38,11 +38,6 @@
+     "textures/ui/hotbar_2",
+     "textures/ui/hotbar_3"
+ };
+-constexpr const char* HotbarStartCapPath = "textures/ui/hotbar_start_cap";
+-constexpr const char* HotbarEndCapPath = "textures/ui/hotbar_end_cap";
+-// Vanilla HUD uses logical size [1, 22] for caps (see hud_screen.json $cap_image_size).
+-constexpr float HotbarCapBaseWidth = 1.0f;
+-constexpr float HotbarCapBaseHeight = 22.0f;
+ constexpr const char* MinecraftLibrary = "libminecraftpe.so";
+ 
+ struct RectangleArea {
+@@ -238,12 +233,11 @@
+     return reinterpret_cast<Fn>(vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextGetTexture])(context, location, false);
+ }
+ 
+-void drawImage(void* context, const ClientTexture& texture, const UiVec2& position, const UiVec2& size) {
++void drawImage(void* context, const ClientTexture& texture, const UiVec2& position, const UiVec2& size,
++               UiVec2 uv = {0.0f, 0.0f}, UiVec2 uvSize = {1.0f, 1.0f}) {
+     void** vtable = getVtable(context);
+     if (!vtable || !vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextDrawImage]) return;
+     using Fn = void (*)(void*, const ClientTexture&, const UiVec2&, const UiVec2&, const UiVec2&, const UiVec2&, bool);
+-    static constexpr UiVec2 uv{0.0f, 0.0f};
+-    static constexpr UiVec2 uvSize{1.0f, 1.0f};
+     reinterpret_cast<Fn>(vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextDrawImage])(
+         context, texture, position, size, uv, uvSize, false);
+ }
+@@ -737,19 +731,26 @@
+             for (std::size_t i = 0; i < SlotCount / 2; ++i) std::swap(order[i], order[SlotCount - 1 - i]);
+         }
+ 
++        // Load middle-piece textures (hotbar_0..3). Caps use UV slices of hotbar_0 so we
++        // never depend on 1px start/end textures that often fail or look invisible via drawImage.
+         std::array<TexturePtr, 4> hotbarTextures{};
+         for (std::size_t t = 0; t < HotbarTexturePaths.size(); ++t) {
+             hotbarTextures[t] = getTexture(context, ResourceLocation(HotbarTexturePaths[t]));
+         }
+-        const TexturePtr startCapTexture = getTexture(context, ResourceLocation(HotbarStartCapPath));
+-        const TexturePtr endCapTexture = getTexture(context, ResourceLocation(HotbarEndCapPath));
++        // Prefer hotbar_0 as the shared atlas for caps; fall back across the list.
++        TexturePtr capAtlas{};
++        for (std::size_t t = 0; t < HotbarTexturePaths.size(); ++t) {
++            if (hotbarTextures[t].clientTexture) {
++                capAtlas = hotbarTextures[t];
++                break;
++            }
++        }
+ 
+         struct BgRect {
+             float x;
+             float y;
+             float w;
+             float h;
+-            float iconSize;
+             std::size_t texIndex;
+         };
+         std::array<BgRect, SlotCount> rects{};
+@@ -772,71 +773,54 @@
+             const float backgroundY = y - iconSize * HotbarItemInsetY / VanillaItemSize;
+             if (!std::isfinite(backgroundX) || !std::isfinite(backgroundY) ||
+                 !std::isfinite(backgroundWidth) || !std::isfinite(backgroundHeight)) continue;
++            if (backgroundWidth < 1.0f || backgroundHeight < 1.0f) continue;
+ 
+             const std::size_t texIndex = std::min(rectCount, HotbarTexturePaths.size() - 1);
+-            rects[rectCount] = BgRect{
+-                backgroundX,
+-                backgroundY,
+-                backgroundWidth,
+-                backgroundHeight,
+-                iconSize,
+-                texIndex
+-            };
++            rects[rectCount] = BgRect{backgroundX, backgroundY, backgroundWidth, backgroundHeight, texIndex};
+             ++rectCount;
+         }
+ 
+         bool renderedBackground = false;
++        auto blit = [&](const TexturePtr& texture, float px, float py, float pw, float ph,
++                        float u, float v, float uw, float vh) {
++            if (!texture.clientTexture) return;
++            if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pw) || !std::isfinite(ph)) return;
++            if (pw < 1.0f || ph < 1.0f) return;
++            drawImage(context, texture.getClientTexture(), {px, py}, {pw, ph}, {u, v}, {uw, vh});
++            renderedBackground = true;
++        };
++
++        // Middle pieces: full UV of hotbar_0..3
+         for (std::size_t r = 0; r < rectCount; ++r) {
+             const BgRect& rect = rects[r];
+-            const TexturePtr& hotbarTexture = hotbarTextures[rect.texIndex];
+-            if (!hotbarTexture.clientTexture) continue;
+-            drawImage(
+-                context,
+-                hotbarTexture.getClientTexture(),
+-                {rect.x, rect.y},
+-                {rect.w, rect.h});
+-            renderedBackground = true;
++            const TexturePtr& tex = hotbarTextures[rect.texIndex].clientTexture
++                ? hotbarTextures[rect.texIndex]
++                : capAtlas;
++            blit(tex, rect.x, rect.y, rect.w, rect.h, 0.0f, 0.0f, 1.0f, 1.0f);
+         }
+ 
+-        // Caps only when hotbar backgrounds are on (this whole block).
+-        // spacing <= 0: one start on the left of the strip, one end on the right.
+-        // spacing > 0: each piece gets its own start (left) and end (right).
+-        // Vanilla cap logical size is [1, 22] relative to a [20, 22] cell.
+-        if (rectCount > 0) {
++        // Caps: left = start (left strip of atlas), right = end (right strip of atlas).
++        // Cap width ~15% of a cell so the rounded ends stay readable at HUD scale.
++        if (rectCount > 0 && capAtlas.clientTexture) {
+             const bool capsPerSlot = config.spacing > 0.0f;
+-            // Prefer dedicated cap textures; fall back to a hotbar cell if missing.
+-            const TexturePtr& startTex = startCapTexture.clientTexture ? startCapTexture : hotbarTextures[0];
+-            const TexturePtr& endTex = endCapTexture.clientTexture ? endCapTexture : hotbarTextures[0];
+-
+-            auto drawCap = [&](const TexturePtr& texture, float capX, float capY, float capW, float capH) {
+-                if (!texture.clientTexture) return;
+-                if (!std::isfinite(capX) || !std::isfinite(capY) || !std::isfinite(capW) || !std::isfinite(capH)) return;
+-                if (capW < 1.0f || capH < 1.0f) return;
+-                drawImage(context, texture.getClientTexture(), {capX, capY}, {capW, capH});
+-                renderedBackground = true;
++            constexpr float CapUvWidth = 0.18f;
++            auto drawStart = [&](const BgRect& rect) {
++                const float capW = std::max(3.0f, rect.w * CapUvWidth);
++                blit(capAtlas, rect.x - capW, rect.y, capW, rect.h, 0.0f, 0.0f, CapUvWidth, 1.0f);
+             };
+-
+-            auto capSizeFor = [](const BgRect& rect) {
+-                // Match cell height; width keeps vanilla 1:22 aspect, min ~2px so it stays visible.
+-                const float capH = rect.h;
+-                const float capW = std::max(2.0f, capH * (HotbarCapBaseWidth / HotbarCapBaseHeight));
+-                return std::pair<float, float>{capW, capH};
++            auto drawEnd = [&](const BgRect& rect) {
++                const float capW = std::max(3.0f, rect.w * CapUvWidth);
++                blit(capAtlas, rect.x + rect.w, rect.y, capW, rect.h, 1.0f - CapUvWidth, 0.0f, CapUvWidth, 1.0f);
+             };
+ 
+             if (capsPerSlot) {
+                 for (std::size_t r = 0; r < rectCount; ++r) {
+-                    const BgRect& rect = rects[r];
+-                    const auto [capW, capH] = capSizeFor(rect);
+-                    drawCap(startTex, rect.x - capW, rect.y, capW, capH);
+-                    drawCap(endTex, rect.x + rect.w, rect.y, capW, capH);
++                    drawStart(rects[r]);
++                    drawEnd(rects[r]);
+                 }
+             } else {
+-                const BgRect& first = rects[0];
+-                const BgRect& last = rects[rectCount - 1];
+-                const auto [capW, capH] = capSizeFor(first);
+-                drawCap(startTex, first.x - capW, first.y, capW, capH);
+-                const auto [endCapW, endCapH] = capSizeFor(last);
+-                drawCap(endTex, last.x + last.w, last.y, endCapW, endCapH);
++                drawStart(rects[0]);
++                drawEnd(rects[rectCount - 1]);
+             }
+         }
+ 

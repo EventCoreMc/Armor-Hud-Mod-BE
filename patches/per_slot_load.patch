@@ -1,0 +1,117 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -728,19 +728,14 @@
+     bool renderedAny = false;
+ 
+     if (config.hotbarBackground && canRender) {
+-        // Flush after EVERY textured quad so each piece binds its own hotbar_N
+-        // (batching made every middle slot use hotbar_0; caps worked because they flushed after).
++        // Each slot: load its own hotbar_N, draw, flush immediately.
++        // Preloading into an array was ending up as all-hotbar_3 (last path wins).
+         std::array<std::size_t, SlotCount> order{};
+         for (std::size_t i = 0; i < SlotCount; ++i) order[i] = i;
+         if (config.reversed) {
+             for (std::size_t i = 0; i < SlotCount / 2; ++i) std::swap(order[i], order[SlotCount - 1 - i]);
+         }
+ 
+-        std::array<TexturePtr, 4> pieceTextures{};
+-        for (std::size_t t = 0; t < HotbarPiecePaths.size(); ++t) {
+-            pieceTextures[t] = getTexture(context, ResourceLocation(HotbarPiecePaths[t]));
+-        }
+-        TexturePtr fallbackTexture = getTexture(context, ResourceLocation(HotbarTexturePath));
+         TexturePtr startCapTexture = getTexture(context, ResourceLocation(HotbarStartCapPath));
+         TexturePtr endCapTexture = getTexture(context, ResourceLocation(HotbarEndCapPath));
+ 
+@@ -752,9 +747,7 @@
+         };
+         std::array<BgRect, SlotCount> rects{};
+         std::size_t rectCount = 0;
+-        bool renderedBackground = false;
+ 
+-        // Same math as original BedrockTools armorhud
+         for (std::size_t oi = 0; oi < SlotCount; ++oi) {
+             const std::size_t i = order[oi];
+             const SlotConfig& slot = config.slots[i];
+@@ -773,57 +766,47 @@
+             if (!std::isfinite(backgroundX) || !std::isfinite(backgroundY) ||
+                 !std::isfinite(backgroundWidth) || !std::isfinite(backgroundHeight)) continue;
+ 
+-            const std::size_t texIndex = std::min(rectCount, HotbarPiecePaths.size() - 1);
+-            TexturePtr tex = pieceTextures[texIndex].clientTexture ? pieceTextures[texIndex] : fallbackTexture;
++            // Visual index → hotbar_0 / hotbar_1 / hotbar_2 / hotbar_3
++            const std::size_t texIndex = (rectCount < 3) ? rectCount : 3;
++            const char* piecePath = HotbarPiecePaths[texIndex];
++            ResourceLocation pieceLocation(piecePath);
++            TexturePtr tex = getTexture(context, pieceLocation);
++            if (!tex.clientTexture) {
++                ResourceLocation fallbackLocation(HotbarTexturePath);
++                tex = getTexture(context, fallbackLocation);
++            }
+             if (!tex.clientTexture) continue;
+ 
+-            drawImage(
+-                context,
+-                tex.getClientTexture(),
+-                {backgroundX, backgroundY},
+-                {backgroundWidth, backgroundHeight});
+-            renderedBackground = true;
++            drawImage(context, tex.getClientTexture(), {backgroundX, backgroundY}, {backgroundWidth, backgroundHeight});
++            flushImages(context);
++
+             rects[rectCount] = BgRect{backgroundX, backgroundY, backgroundWidth, backgroundHeight};
+             ++rectCount;
+         }
+-        if (renderedBackground) flushImages(context);
+ 
+-        // Caps only with hotbar background on. Left=start, right=end.
+-        // spacing > 0: each slot; spacing == 0: whole strip ends only.
+-        if (rectCount > 0 && (startCapTexture.clientTexture || endCapTexture.clientTexture)) {
++        if (rectCount > 0) {
+             const bool capsPerSlot = config.spacing > 0.0f;
+-            bool drewCap = false;
+-            // Vanilla: cell 20x22, cap 1x22 → cap width scales with cell height
+-            auto capWidth = [](float cellH) { return std::max(1.0f, cellH * (1.0f / HotbarCellHeight)); };
++            auto capW = [](float cellH) { return std::max(3.0f, cellH * (1.0f / HotbarCellHeight)); };
++            auto blitCap = [&](TexturePtr& capTex, float cx, float cy, float cw, float ch) {
++                if (!capTex.clientTexture) return;
++                if (!std::isfinite(cx) || !std::isfinite(cy) || cw < 1.0f || ch < 1.0f) return;
++                drawImage(context, capTex.getClientTexture(), {cx, cy}, {cw, ch});
++                flushImages(context);
++            };
+ 
+             if (capsPerSlot) {
+                 for (std::size_t r = 0; r < rectCount; ++r) {
+                     const BgRect& rect = rects[r];
+-                    const float w = capWidth(rect.h);
+-                    if (startCapTexture.clientTexture) {
+-                        drawImage(context, startCapTexture.getClientTexture(), {rect.x - w, rect.y}, {w, rect.h});
+-                        drewCap = true;
+-                    }
+-                    if (endCapTexture.clientTexture) {
+-                        drawImage(context, endCapTexture.getClientTexture(), {rect.x + rect.w, rect.y}, {w, rect.h});
+-                        drewCap = true;
+-                    }
++                    const float w = capW(rect.h);
++                    blitCap(startCapTexture, rect.x - w, rect.y, w, rect.h);
++                    blitCap(endCapTexture, rect.x + rect.w, rect.y, w, rect.h);
+                 }
+             } else {
+                 const BgRect& first = rects[0];
+                 const BgRect& last = rects[rectCount - 1];
+-                const float w0 = capWidth(first.h);
+-                const float w1 = capWidth(last.h);
+-                if (startCapTexture.clientTexture) {
+-                    drawImage(context, startCapTexture.getClientTexture(), {first.x - w0, first.y}, {w0, first.h});
+-                    drewCap = true;
+-                }
+-                if (endCapTexture.clientTexture) {
+-                    drawImage(context, endCapTexture.getClientTexture(), {last.x + last.w, last.y}, {w1, last.h});
+-                    drewCap = true;
+-                }
++                blitCap(startCapTexture, first.x - capW(first.h), first.y, capW(first.h), first.h);
++                blitCap(endCapTexture, last.x + last.w, last.y, capW(last.h), last.h);
+             }
+-            if (drewCap) flushImages(context);
+         }
+     }
+ 

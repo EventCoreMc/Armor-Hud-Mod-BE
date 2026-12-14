@@ -1,0 +1,40 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -465,8 +465,6 @@
+         orient.defaultValue = "0";
+         schema.node(std::move(orient));
+     }
+-    slider("hudGroupPosX", "Group X", "layout", "group_layout", "0", "4000");
+-    slider("hudGroupPosY", "Group Y", "layout", "group_layout", "0", "4000");
+     slider("m_uniformSize", "Slot Size", "layout", "group_layout", "8", "128");
+     slider("m_spacing", "Spacing", "layout", "group_layout", "0", "64");
+     {
+@@ -640,8 +638,8 @@
+         (m_snapToGrid ? pl::modmenu::HudSnapGrid : pl::modmenu::HudSnapNone) |
+             (m_snapToElements ? pl::modmenu::HudSnapElements : pl::modmenu::HudSnapNone) |
+             (m_snapToScreenCenter ? pl::modmenu::HudSnapScreenCenter : pl::modmenu::HudSnapNone),
+-        hudGroupPosX,
+-        hudGroupPosY,
++        hudHelmetPosX,
++        hudHelmetPosY,
+         m_orientation,
+         m_spacing,
+         m_reversed,
+@@ -941,8 +939,6 @@
+     if (j.contains("m_mainhandSize")) m_mainhandSize = std::clamp(j["m_mainhandSize"].get<float>(), 8.0f, 100.0f);
+ 
+     if (j.contains("m_hotbarBackground")) m_hotbarBackground = j["m_hotbarBackground"].get<bool>();
+-    if (j.contains("hudGroupPosX")) hudGroupPosX = std::clamp(j["hudGroupPosX"].get<float>(), 0.0f, 4000.0f);
+-    if (j.contains("hudGroupPosY")) hudGroupPosY = std::clamp(j["hudGroupPosY"].get<float>(), 0.0f, 4000.0f);
+     if (j.contains("m_orientation")) m_orientation = j["m_orientation"].get<int>() == 1 ? 1 : 0;
+     if (j.contains("m_spacing")) m_spacing = std::clamp(j["m_spacing"].get<float>(), 0.0f, 64.0f);
+     if (j.contains("m_reversed")) m_reversed = j["m_reversed"].get<bool>();
+@@ -1013,8 +1009,6 @@
+     j["m_mainhandSize"] = m_mainhandSize;
+ 
+     j["m_hotbarBackground"] = m_hotbarBackground;
+-    j["hudGroupPosX"] = hudGroupPosX;
+-    j["hudGroupPosY"] = hudGroupPosY;
+     j["m_orientation"] = m_orientation;
+     j["m_spacing"] = m_spacing;
+     j["m_reversed"] = m_reversed;

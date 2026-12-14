@@ -1,0 +1,153 @@
+--- a/src/modules/hud/armorhud.hpp
++++ b/src/modules/hud/armorhud.hpp
+@@ -64,7 +64,7 @@
+     static void applyGroupLayout(ConfigSnapshot& config, const std::array<bool, 6>& hasItem);
+     ConfigSnapshot snapshotConfig() const;
+     void clearRuntime();
+-    void submitEditorElements(const ConfigSnapshot& config);
++    void submitEditorElements(const ConfigSnapshot& config, const std::array<bool, 6>& hasItem);
+ 
+     mutable std::mutex m_configMutex;
+     std::array<SlotRuntime, 6> m_runtime;
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -590,8 +590,6 @@
+     }
+ 
+     const bool vertical = config.orientation == 0;
+-    float cursorX = config.groupX;
+-    float cursorY = config.groupY;
+ 
+     for (std::size_t i = 0; i < SlotCount; ++i) {
+         config.slots[i].x = -10000.0f;
+@@ -599,6 +597,12 @@
+         if (config.uniformSize > 0.0f) config.slots[i].size = config.uniformSize;
+     }
+ 
++    // groupX/Y = top-left of the background strip (matches the single HUD editor box).
++    // Item icons sit inset inside each cell, same as hotbar item padding.
++    float cursorX = config.groupX;
++    float cursorY = config.groupY;
++    bool started = false;
++
+     for (std::size_t oi = 0; oi < SlotCount; ++oi) {
+         const std::size_t i = order[oi];
+         auto& slot = config.slots[i];
+@@ -612,13 +616,22 @@
+         const float cellH = config.hotbarBackground
+             ? slot.size * HotbarCellHeight / VanillaItemSize
+             : slot.size;
+-
+-        slot.x = cursorX;
+-        slot.y = cursorY;
++        const float insetX = config.hotbarBackground
++            ? slot.size * HotbarItemInsetX / VanillaItemSize
++            : 0.0f;
++        const float insetY = config.hotbarBackground
++            ? slot.size * HotbarItemInsetY / VanillaItemSize
++            : 0.0f;
++
++        // First tile: cursor is strip origin; item is inset inside the cell
++        slot.x = cursorX + insetX;
++        slot.y = cursorY + insetY;
++        started = true;
+ 
+         if (vertical) cursorY += cellH + config.spacing;
+         else cursorX += cellW + config.spacing;
+     }
++    (void)started;
+ }
+ 
+ ArmorHudModule::ConfigSnapshot ArmorHudModule::snapshotConfig() const {
+@@ -665,29 +678,62 @@
+     }
+ }
+ 
+-void ArmorHudModule::submitEditorElements(const ConfigSnapshot& config) {
+-    std::vector<pl::modmenu::HudEditorElement> elements;
+-    elements.reserve(SlotCount);
+-    for (std::size_t i = 0; i < SlotCount; ++i) {
++void ArmorHudModule::submitEditorElements(const ConfigSnapshot& config, const std::array<bool, 6>& hasItem) {
++    // One move box for the whole armor HUD strip (not per-slot).
++    // Size matches the drawn strip: slot height × full width, grows with spacing.
++    std::array<std::size_t, SlotCount> order{};
++    for (std::size_t i = 0; i < SlotCount; ++i) order[i] = i;
++    if (config.reversed) {
++        for (std::size_t i = 0; i < SlotCount / 2; ++i) std::swap(order[i], order[SlotCount - 1 - i]);
++    }
++
++    std::size_t tileCount = 0;
++    float tileSize = config.uniformSize > 0.0f ? config.uniformSize : 48.0f;
++    for (std::size_t oi = 0; oi < SlotCount; ++oi) {
++        const std::size_t i = order[oi];
+         const SlotConfig& slot = config.slots[i];
+         if (!slot.enabled) continue;
+-        pl::modmenu::HudEditorElement element;
+-        element.elementId = HudElementIds[i];
+-        element.displayName = HudElementNames[i];
+-        element.positionKeyX = HudXKeys[i];
+-        element.positionKeyY = HudYKeys[i];
+-        element.x = slot.x;
+-        element.y = slot.y;
+-        const float widthScale = config.hotbarBackground ? HotbarCellWidth / VanillaItemSize : 1.0f;
+-        const float heightScale = config.hotbarBackground ? HotbarCellHeight / VanillaItemSize : 1.0f;
+-        element.width = std::max(1.0f, slot.size * widthScale);
+-        element.height = std::max(1.0f, slot.size * heightScale);
+-        element.gridSize = config.gridSize;
+-        element.snapThreshold = config.snapThreshold;
+-        element.gridGap = config.gridGap;
+-        element.snapFlags = config.snapFlags;
+-        elements.push_back(std::move(element));
++        if (config.collapseEmpty && !hasItem[i]) continue;
++        if (slot.size <= 0.0f) continue;
++        if (tileCount == 0 && config.uniformSize <= 0.0f) tileSize = slot.size;
++        ++tileCount;
++    }
++
++    std::vector<pl::modmenu::HudEditorElement> elements;
++    if (tileCount == 0) {
++        pl::modmenu::submitHudEditorElements(moduleId, elements);
++        return;
+     }
++
++    const float cellW = config.hotbarBackground
++        ? tileSize * HotbarCellWidth / VanillaItemSize
++        : tileSize;
++    const float cellH = config.hotbarBackground
++        ? tileSize * HotbarCellHeight / VanillaItemSize
++        : tileSize;
++    const bool vertical = config.orientation == 0;
++    const float totalW = vertical
++        ? cellW
++        : (static_cast<float>(tileCount) * cellW + static_cast<float>(tileCount - 1) * config.spacing);
++    const float totalH = vertical
++        ? (static_cast<float>(tileCount) * cellH + static_cast<float>(tileCount - 1) * config.spacing)
++        : cellH;
++
++    pl::modmenu::HudEditorElement element;
++    element.elementId = "armor_durability_status.armorhud.group";
++    element.displayName = "Armor HUD";
++    // Group position is stored on the helmet keys (legacy single origin).
++    element.positionKeyX = "hudHelmetPosX";
++    element.positionKeyY = "hudHelmetPosY";
++    element.x = config.groupX;
++    element.y = config.groupY;
++    element.width = std::max(1.0f, totalW);
++    element.height = std::max(1.0f, totalH);
++    element.gridSize = config.gridSize;
++    element.snapThreshold = config.snapThreshold;
++    element.gridGap = config.gridGap;
++    element.snapFlags = config.snapFlags;
++    elements.push_back(std::move(element));
+     pl::modmenu::submitHudEditorElements(moduleId, elements);
+ }
+ 
+@@ -920,7 +966,7 @@
+     for (std::size_t i = 0; i < SlotCount; ++i)
+         hasItems[i] = m_runtime[i].hasItem.load(std::memory_order_acquire);
+     applyGroupLayout(config, hasItems);
+-    submitEditorElements(config);
++    submitEditorElements(config, hasItems);
+ 
+     std::vector<pl::modmenu::DrawCommand> commands;
+     commands.reserve(SlotCount);

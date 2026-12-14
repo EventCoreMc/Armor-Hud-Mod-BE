@@ -1,0 +1,121 @@
+--- a/src/modules/hud/armorhud.cpp
++++ b/src/modules/hud/armorhud.cpp
+@@ -351,8 +351,14 @@
+     auto* nodeBytes = reinterpret_cast<std::byte*>(node);
+     const auto type = *reinterpret_cast<const std::uint32_t*>(
+         nodeBytes + armor_durability_status::sdk::offsets::ShulkerPreview::NbtNodeType);
+-    if (type != 3) return 0;
++    // TAG_Short = 2, TAG_Int = 3 (Damage can be either depending on version/stack)
++    if (type != 2 && type != 3) return 0;
+ 
++    if (type == 2) {
++        const auto damage = *reinterpret_cast<const std::int16_t*>(
++            nodeBytes + armor_durability_status::sdk::offsets::ShulkerPreview::NbtNodeNumericValue);
++        return std::max(0, static_cast<int>(damage));
++    }
+     const auto damage = *reinterpret_cast<const std::int32_t*>(
+         nodeBytes + armor_durability_status::sdk::offsets::ShulkerPreview::NbtNodeNumericValue);
+     return std::max(0, static_cast<int>(damage));
+@@ -970,9 +976,23 @@
+         renderedAny = true;
+     }
+ 
+-    // Durability bars drawn only in the .so (fillRectangle) — no resource pack.
+-    // Hidden at 100% remaining.
++    // Durability bars via vanilla UI textures + drawImage (fillRectangle is unreliable).
++    // Hidden at 100% remaining. Colors still match atlas via a tinted approach:
++    // we draw a black track then a colored strip using progress-bar textures.
+     if (canRender) {
++        // Prefer solid-ish vanilla UI textures
++        static constexpr const char* kTrackPath = "textures/ui/empty_progress_bar";
++        static constexpr const char* kFillPath = "textures/ui/filled_progress_bar";
++        TexturePtr trackTex = getTexture(context, ResourceLocation(kTrackPath));
++        TexturePtr fillTex = getTexture(context, ResourceLocation(kFillPath));
++        // Fallback: any loaded hotbar piece works as a solid-ish strip
++        if (!trackTex.clientTexture) {
++            trackTex = getTexture(context, ResourceLocation("textures/ui/hotbar_0"));
++        }
++        if (!fillTex.clientTexture) {
++            fillTex = getTexture(context, ResourceLocation("textures/ui/hotbar_3"));
++        }
++
+         for (std::size_t i = 0; i < SlotCount; ++i) {
+             const SlotConfig& slot = config.slots[i];
+             void* stack = stacks[i];
+@@ -987,23 +1007,13 @@
+             const int remaining = std::max(0, maxDamage - std::clamp(damage, 0, maxDamage));
+             if (remaining >= maxDamage) continue;
+ 
+-            // Same frame logic as the hi atlas (14 frames, 0 = empty, 13 = nearly full)
+-            int frame = 0;
++            int frame = 1;
+             if (remaining > 0) {
+                 frame = static_cast<int>(std::lround(
+                     static_cast<double>(remaining) / static_cast<double>(maxDamage) * 13.0));
+                 frame = std::clamp(frame, 1, 13);
+             }
+-
+-            // Colors sampled from durability_bar_atlas.png frames 1..13 (no texture used)
+-            static constexpr float kAtlasR[14] = {
+-                0.f, 1.000f, 1.000f, 1.000f, 1.000f, 1.000f, 1.000f, 1.000f,
+-                0.812f, 0.686f, 0.498f, 0.373f, 0.184f, 0.059f
+-            };
+-            static constexpr float kAtlasG[14] = {
+-                0.f, 0.122f, 0.247f, 0.435f, 0.561f, 0.749f, 0.875f, 1.000f,
+-                1.000f, 1.000f, 1.000f, 1.000f, 1.000f, 1.000f
+-            };
++            const float ratio = static_cast<float>(frame) / 13.0f;
+ 
+             const float x = full.x0 + slot.x * uiWidth / surface.width;
+             const float y = full.y0 + slot.y * uiHeight / surface.height;
+@@ -1012,20 +1022,39 @@
+             const float iconSize = std::max(1.0f, std::min(width, height));
+             if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(iconSize)) continue;
+ 
+-            // 13/16 wide track like the atlas bar; height ~2/16
+-            const float barW = iconSize * (13.0f / 16.0f);
+-            const float barH = std::max(2.0f, iconSize * (2.0f / 16.0f));
++            const float barW = iconSize * (14.0f / 16.0f);
++            const float barH = std::max(3.0f, iconSize * (3.0f / 16.0f));
+             const float barX = x + (iconSize - barW) * 0.5f;
+-            const float barY = y + iconSize - barH - std::max(1.0f, iconSize * (1.0f / 16.0f));
+-            // Fill width steps with frame (1..13), matching atlas pixel columns
+-            const float fillW = (frame <= 0) ? 0.0f : barW * (static_cast<float>(frame) / 13.0f);
++            const float barY = y + iconSize - barH;
++            const float fillW = barW * ratio;
+ 
+-            // Dark track
+-            fillRectangle(context, {barX, barX + barW, barY, barY + barH}, {0.0f, 0.0f, 0.0f, 0.95f});
++            // Track
++            if (trackTex.clientTexture) {
++                ClientTexture ct = trackTex.getClientTexture();
++                drawImage(context, ct, {barX, barY}, {barW, barH});
++                flushImages(context);
++            } else {
++                fillRectangle(context, {barX, barX + barW, barY, barY + barH}, {0.f, 0.f, 0.f, 1.f});
++            }
++            // Fill (left portion)
+             if (fillW > 0.5f) {
+-                fillRectangle(context,
+-                    {barX, barX + fillW, barY, barY + barH},
+-                    {kAtlasR[frame], kAtlasG[frame], 0.0f, 1.0f});
++                if (fillTex.clientTexture) {
++                    ClientTexture ct = fillTex.getClientTexture();
++                    // UV: only show left `ratio` of the fill texture
++                    drawImage(context, ct, {barX, barY}, {fillW, barH}, {0.0f, 0.0f}, {ratio, 1.0f});
++                    flushImages(context);
++                } else {
++                    static constexpr float kR[14] = {
++                        0.f, 1.000f, 1.000f, 1.000f, 1.000f, 1.000f, 1.000f, 1.000f,
++                        0.812f, 0.686f, 0.498f, 0.373f, 0.184f, 0.059f
++                    };
++                    static constexpr float kG[14] = {
++                        0.f, 0.122f, 0.247f, 0.435f, 0.561f, 0.749f, 0.875f, 1.000f,
++                        1.000f, 1.000f, 1.000f, 1.000f, 1.000f, 1.000f
++                    };
++                    fillRectangle(context, {barX, barX + fillW, barY, barY + barH},
++                                  {kR[frame], kG[frame], 0.f, 1.f});
++                }
+             }
+         }
+     }
