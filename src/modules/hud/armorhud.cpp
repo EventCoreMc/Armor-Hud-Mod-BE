@@ -9,6 +9,8 @@ namespace {
     armor_durability_status::embedded::DurabilityBarAtlasSize;
 }
 
+#include "core/GameHooks.hpp"
+#include "core/UiRenderPass.hpp"
 #include "core/memory/Hooks.hpp"
 #include "modules/ModuleRegistry.hpp"
 
@@ -16,7 +18,6 @@ namespace {
 #include <armor_durability_status/memory/Signatures.hpp>
 #include <armor_durability_status/sdk/Offsets.hpp>
 #include <armor_durability_status/sdk/input/MoveInput.hpp>
-#include <pl/memory/Vtable.hpp>
 #include <pl/ModMenuConfig.hpp>
 
 #include <algorithm>
@@ -243,28 +244,31 @@ constexpr std::array<const char*, SlotCount> HudYKeys{
     "hudHelmetPosY", "hudChestplatePosY", "hudLeggingsPosY", "hudBootsPosY", "hudOffhandPosY", "hudMainhandPosY"
 };
 
-void** getVtable(void* object) {
-    return object ? *reinterpret_cast<void***>(object) : nullptr;
+namespace mem = armor_durability_status::memory;
+
+template <class Function>
+Function resolveFunction(mem::SignatureId id) {
+    return reinterpret_cast<Function>(mem::resolve(id));
 }
 
 void* getLocalPlayer(void* client) {
-    void** vtable = getVtable(client);
-    if (!vtable || !vtable[armor_durability_status::sdk::offsets::VTable::ClientInstanceGetLocalPlayer]) return nullptr;
-    return reinterpret_cast<void* (*)(void*)>(vtable[armor_durability_status::sdk::offsets::VTable::ClientInstanceGetLocalPlayer])(client);
+    using Fn = void* (*)(void*);
+    const Fn fn = resolveFunction<Fn>(mem::SignatureId::ClientInstanceGetLocalPlayer);
+    return client && fn ? fn(client) : nullptr;
 }
 
 void* getCarriedItem(void* player) {
-    void** vtable = getVtable(player);
-    if (!vtable || !vtable[armor_durability_status::sdk::offsets::VTable::PlayerGetCarriedItem]) return nullptr;
-    return reinterpret_cast<void* (*)(void*)>(vtable[armor_durability_status::sdk::offsets::VTable::PlayerGetCarriedItem])(player);
+    using Fn = void* (*)(void*);
+    const Fn fn = resolveFunction<Fn>(mem::SignatureId::PlayerGetCarriedItem);
+    return player && fn ? fn(player) : nullptr;
 }
 
 void* getMinecraftGame(void* client) {
     if (!client) return nullptr;
-    void** vtable = getVtable(client);
-    if (vtable && vtable[armor_durability_status::sdk::offsets::VTable::ClientInstanceGetMinecraftGame]) {
-        void* game = reinterpret_cast<void* (*)(void*)>(vtable[armor_durability_status::sdk::offsets::VTable::ClientInstanceGetMinecraftGame])(client);
-        if (game) return game;
+    using Fn = void* (*)(void*);
+    const Fn fn = resolveFunction<Fn>(mem::SignatureId::ClientInstanceGetMinecraftGame);
+    if (fn) {
+        if (void* game = fn(client)) return game;
     }
     return *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(client) + armor_durability_status::sdk::offsets::ShulkerPreview::ClientInstanceMinecraftGame);
 }
@@ -276,59 +280,51 @@ void* getStackItem(void* stack) {
     return *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(counter) + armor_durability_status::sdk::offsets::ShulkerPreview::SharedCounterPointer);
 }
 
-short getMaxDamage(void* item) {
-    void** vtable = getVtable(item);
-    if (!vtable || !vtable[armor_durability_status::sdk::offsets::VTable::ItemGetMaxDamage]) return 0;
-    return reinterpret_cast<short (*)(void*)>(vtable[armor_durability_status::sdk::offsets::VTable::ItemGetMaxDamage])(item);
+short getMaxDamage(void* stack) {
+    using Fn = short (*)(const void*);
+    const Fn fn = resolveFunction<Fn>(mem::SignatureId::ItemGetMaxDamage);
+    return stack && fn ? fn(stack) : 0;
 }
 
 unsigned int getItemAnimationFrame(void* item, void* localPlayer, void* stack) {
     if (!item || !localPlayer || !stack) return 0;
-    void** vtable = getVtable(item);
-    if (!vtable || !vtable[armor_durability_status::sdk::offsets::VTable::ItemGetAnimationFrameFor]) return 0;
     using Fn = unsigned int (*)(void*, void*, int, void*, int);
-    return reinterpret_cast<Fn>(vtable[armor_durability_status::sdk::offsets::VTable::ItemGetAnimationFrameFor])(item, localPlayer, 0, stack, 1);
+    const Fn fn = resolveFunction<Fn>(mem::SignatureId::ItemGetAnimationFrameFor);
+    return fn ? fn(item, localPlayer, 0, stack, 1) : 0;
 }
 
 RectangleArea getFullClippingRectangle(void* context) {
-    RectangleArea result{};
-    void** vtable = getVtable(context);
-    if (!vtable || !vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextGetFullClippingRectangle]) return result;
     using Fn = RectangleArea (*)(void*);
-    return reinterpret_cast<Fn>(vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextGetFullClippingRectangle])(context);
+    const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextGetFullClippingRectangle);
+    return context && fn ? fn(context) : RectangleArea{};
 }
 
 TexturePtr getTexture(void* context, const ResourceLocation& location) {
-    void** vtable = getVtable(context);
-    if (!vtable || !vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextGetTexture]) return {};
     using Fn = TexturePtr (*)(void*, const ResourceLocation&, bool);
-    return reinterpret_cast<Fn>(vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextGetTexture])(context, location, false);
+    const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextGetTexture);
+    return context && fn ? fn(context, location, false) : TexturePtr{};
 }
 
 void drawImage(void* context, const ClientTexture& texture, const UiVec2& position, const UiVec2& size,
                UiVec2 uv = {0.0f, 0.0f}, UiVec2 uvSize = {1.0f, 1.0f}) {
-    void** vtable = getVtable(context);
-    if (!vtable || !vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextDrawImage]) return;
     using Fn = void (*)(void*, const ClientTexture&, const UiVec2&, const UiVec2&, const UiVec2&, const UiVec2&, bool);
-    reinterpret_cast<Fn>(vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextDrawImage])(
-        context, texture, position, size, uv, uvSize, false);
+    const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextDrawImage);
+    if (context && fn) fn(context, texture, position, size, uv, uvSize, false);
 }
 
 void fillRectangle(void* context, const RectangleArea& rect, const Color& color) {
-    void** vtable = getVtable(context);
-    if (!vtable || !vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextFillRectangle]) return;
     using Fn = void (*)(void*, const RectangleArea&, const Color&);
-    reinterpret_cast<Fn>(vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextFillRectangle])(
-        context, rect, color);
+    const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextFillRectangle);
+    if (context && fn) fn(context, rect, color);
 }
 
 void flushImages(void* context) {
-    void** vtable = getVtable(context);
-    if (!vtable || !vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextFlushImages]) return;
     using Fn = void (*)(void*, const Color&, float, const HashedString&);
+    const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextFlushImages);
+    if (!context || !fn) return;
     static const HashedString material("ui_flush");
     static constexpr Color color{1.0f, 1.0f, 1.0f, 1.0f};
-    reinterpret_cast<Fn>(vtable[armor_durability_status::sdk::offsets::VTable::MinecraftUIRenderContextFlushImages])(context, color, 1.0f, material);
+    fn(context, color, 1.0f, material);
 }
 
 void setHudOpacity(void* context, float opacity) {
@@ -364,8 +360,9 @@ bool validRectangle(const RectangleArea& area) {
 }
 
 void destroyBaseActorRenderContext(void* context) {
-    void** vtable = getVtable(context);
-    if (vtable && vtable[0]) reinterpret_cast<void (*)(void*)>(vtable[0])(context);
+    using Fn = void (*)(void*);
+    const Fn fn = resolveFunction<Fn>(mem::SignatureId::BaseActorRenderContextDtor);
+    if (context && fn) fn(context);
 }
 
 std::size_t containerSize(void* container) {
@@ -473,8 +470,13 @@ std::array<void*, SlotCount> getHudStacks(void* player) {
     return stacks;
 }
 
-void hudCameraRendererDetour(void* self, void* context, void* client, void* value, int pass) {
-    if (hudCameraRendererOriginal) hudCameraRendererOriginal(self, context, client, value, pass);
+void renderPass(void* context, void*) {
+    if (!context) return;
+    void* client = *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(context) +
+        armor_durability_status::sdk::offsets::ShulkerPreview::MinecraftUIRenderContextClient);
+    if (!client) return;
+    void* knownClient = armor_durability_status::core::gamehooks::clientInstance();
+    if (knownClient && knownClient != client) return;
     ArmorHudModule* instances[8]{};
     std::size_t count = 0;
     {
@@ -529,16 +531,7 @@ void ArmorHudModule::onInit() {
     itemRendererRenderGuiItemNew = reinterpret_cast<ItemRendererRenderGuiItemNewFn>(
         armor_durability_status::memory::resolve(armor_durability_status::memory::SignatureId::ItemRendererRenderGuiItemNew));
 
-    const std::uintptr_t hudRenderer = pl::memory::resolveVtableFunction(
-        "17HudCameraRenderer",
-        armor_durability_status::sdk::offsets::VTable::HudCameraRendererRender,
-        MinecraftLibrary);
-    if (hudRenderer && !hudRendererHook) {
-        hudRendererHook = armor_durability_status::hooks::install(
-            reinterpret_cast<void*>(hudRenderer),
-            reinterpret_cast<void*>(hudCameraRendererDetour),
-            reinterpret_cast<void**>(&hudCameraRendererOriginal));
-    }
+    armor_durability_status::core::uirender::subscribe(renderPass);
 }
 
 void ArmorHudModule::onMenuRegistered() {
@@ -1126,7 +1119,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
         int maxDamage = 0;
         if (hasItem) {
             damage = std::max(0, getStackDamage(stack));
-            maxDamage = std::max(0, static_cast<int>(getMaxDamage(item)));
+            maxDamage = std::max(0, static_cast<int>(getMaxDamage(stack)));
         }
         m_runtime[i].hasItem.store(hasItem, std::memory_order_release);
         m_runtime[i].damage.store(damage, std::memory_order_release);
@@ -1193,7 +1186,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
             void* item = getStackItem(stack);
             if (!item) continue;
 
-            const int maxDamage = std::max(0, static_cast<int>(getMaxDamage(item)));
+            const int maxDamage = std::max(0, static_cast<int>(getMaxDamage(stack)));
             if (maxDamage <= 0) continue;
             const int damage = std::clamp(getStackDamage(stack), 0, maxDamage);
             const int remaining = maxDamage - damage;

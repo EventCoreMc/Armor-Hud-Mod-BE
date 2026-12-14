@@ -58,9 +58,9 @@ struct ContainerSelection {
 std::vector<ContainerSelection> containers;
 
 void* localPlayer(void* client) {
-    void** table = client ? *reinterpret_cast<void***>(client) : nullptr;
-    const auto slot = sdk::offsets::VTable::ClientInstanceGetLocalPlayer;
-    return table && table[slot] ? reinterpret_cast<void* (*)(void*)>(table[slot])(client) : nullptr;
+    using Fn = void* (*)(void*);
+    const auto fn = reinterpret_cast<Fn>(memory::resolve(memory::SignatureId::ClientInstanceGetLocalPlayer));
+    return client && fn ? fn(client) : nullptr;
 }
 
 void synchronize(void* client, void* player, void* level, void* dimension) {
@@ -188,12 +188,12 @@ Selection current(void* uiContext) {
         result.inContainer = true;
         auto& selected = containers.back();
         PollScope scope;
-        void** table = *reinterpret_cast<void***>(selected.controller);
-        const auto slot = sdk::offsets::VTable::ContainerScreenControllerGetSelectedSlotInfo;
         SelectedSlotInfo info{nullptr, -1};
-        if (table && table[slot]) {
-            info = reinterpret_cast<GetSelectedSlotInfoFn>(table[slot])(selected.controller);
-        }
+        const auto getInfo = getSelectedSlotInfoOriginal
+            ? getSelectedSlotInfoOriginal
+            : reinterpret_cast<GetSelectedSlotInfoFn>(
+                  memory::resolve(memory::SignatureId::ContainerScreenControllerGetSelectedSlotInfo));
+        if (getInfo) info = getInfo(selected.controller);
         const bool valid = info.slot && info.slot->index >= 0 && !info.slot->collection.empty();
         if (valid) {
             if (selected.collection != info.slot->collection || selected.index != info.slot->index) {
@@ -208,9 +208,10 @@ Selection current(void* uiContext) {
             ++revision;
         }
     } else {
-        void** table = *reinterpret_cast<void***>(result.player);
-        const auto slot = sdk::offsets::VTable::PlayerGetCarriedItem;
-        if (table && table[slot]) result.stack = reinterpret_cast<void* (*)(void*)>(table[slot])(result.player);
+        using CarriedItemFn = void* (*)(void*);
+        const auto carried = reinterpret_cast<CarriedItemFn>(
+            memory::resolve(memory::SignatureId::PlayerGetCarriedItem));
+        if (carried) result.stack = carried(result.player);
     }
     if (!validStack(result.stack)) result.stack = nullptr;
     result.revision = revision;
