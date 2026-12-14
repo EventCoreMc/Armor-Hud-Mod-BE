@@ -70,10 +70,11 @@ int InventoryAccess::countStack(const void* stack, std::string_view identifierPa
     const void* counter = read<const void*>(stack, ItemStackItemCounter);
     const void* item = counter ? read<const void*>(counter, 0) : nullptr;
     if (!item) return 0;
-    const auto* vtable = read<const std::uintptr_t*>(item, 0);
-    if (!vtable || !vtable[ItemGetDescriptionIdVtableIndex]) return 0;
     using GetDescriptionIdFn = const std::string& (*)(const void*);
-    const auto& identifier = reinterpret_cast<GetDescriptionIdFn>(vtable[ItemGetDescriptionIdVtableIndex])(item);
+    const auto getDescriptionId = reinterpret_cast<GetDescriptionIdFn>(
+        memory::resolve(memory::SignatureId::ItemGetDescriptionId));
+    if (!getDescriptionId) return 0;
+    const auto& identifier = getDescriptionId(item);
     return identifier.size() <= 128 && identifier.find(identifierPart) != std::string::npos ? count : 0;
 }
 
