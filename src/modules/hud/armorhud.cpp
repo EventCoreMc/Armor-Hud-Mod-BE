@@ -9,6 +9,8 @@ namespace {
     armor_durability_status::embedded::DurabilityBarAtlasSize;
 }
 
+#include "core/GameHooks.hpp"
+#include "core/UiRenderPass.hpp"
 #include "core/memory/Hooks.hpp"
 #include "modules/ModuleRegistry.hpp"
 
@@ -17,6 +19,7 @@ namespace {
 #include <armor_durability_status/sdk/Offsets.hpp>
 #include <armor_durability_status/sdk/input/MoveInput.hpp>
 #include <pl/ModMenuConfig.hpp>
+#include <pl/memory/Vtable.hpp>
 
 #include <algorithm>
 #include <array>
@@ -504,6 +507,28 @@ std::array<void*, SlotCount> getHudStacks(void* player) {
     return stacks;
 }
 
+// Fallback path: MinecraftUIRenderContext::finish runs for every screen. It is only used
+// when the HudCameraRenderer vtable hook cannot be installed, so the HUD is not invisible.
+void renderPass(void* context, void*) {
+    if (!context) return;
+    void* client = *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(context) +
+        armor_durability_status::sdk::offsets::ShulkerPreview::MinecraftUIRenderContextClient);
+    if (!client) return;
+    void* knownClient = armor_durability_status::core::gamehooks::clientInstance();
+    if (knownClient && knownClient != client) return;
+    ArmorHudModule* instances[8]{};
+    std::size_t count = 0;
+    {
+        std::lock_guard lock(moduleInstancesMutex);
+        for (auto* instance : moduleInstances) {
+            if (count < 8) instances[count++] = instance;
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        if (instances[i] && instances[i]->enabled) instances[i]->renderNative(context, client);
+    }
+}
+
 // HudCameraRenderer::render only runs for hud_screen, so drawing here keeps the HUD out of
 // the inventory, pause menu, chat and other screens (same as the old version).
 void hudCameraRendererDetour(void* self, void* context, void* client, void* owner, int pass) {
@@ -563,13 +588,18 @@ void ArmorHudModule::onInit() {
     itemRendererRenderGuiItemNew = reinterpret_cast<ItemRendererRenderGuiItemNewFn>(
         armor_durability_status::memory::resolve(armor_durability_status::memory::SignatureId::ItemRendererRenderGuiItemNew));
 
-    const auto hudRenderer = armor_durability_status::memory::resolve(
-        armor_durability_status::memory::SignatureId::HudCameraRendererRender);
+    const std::uintptr_t hudRenderer = pl::memory::resolveVtableFunction(
+        "17HudCameraRenderer",
+        armor_durability_status::sdk::offsets::VTable::HudCameraRendererRender,
+        MinecraftLibrary);
     if (hudRenderer && !hudRendererHook) {
         hudRendererHook = armor_durability_status::hooks::install(
             reinterpret_cast<void*>(hudRenderer),
             reinterpret_cast<void*>(hudCameraRendererDetour),
             reinterpret_cast<void**>(&hudCameraRendererOriginal));
+    }
+    if (!hudRendererHook) {
+        armor_durability_status::core::uirender::subscribe(renderPass);
     }
 }
 
