@@ -9,8 +9,6 @@ namespace {
     armor_durability_status::embedded::DurabilityBarAtlasSize;
 }
 
-#include "core/GameHooks.hpp"
-#include "core/UiRenderPass.hpp"
 #include "core/memory/Hooks.hpp"
 #include "modules/ModuleRegistry.hpp"
 
@@ -26,6 +24,7 @@ namespace {
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -125,6 +124,41 @@ struct Color {
     float g;
     float b;
     float a;
+};
+
+// Reset the UI shader colour to white while the HUD textures are drawn. This keeps the
+// texture's own alpha, so transparent pixels stay transparent instead of taking the tint
+// left over from the previous UI element.
+class ScopedShaderColor {
+public:
+    explicit ScopedShaderColor(void* screenContext) {
+        if (!screenContext) return;
+        mHolder = *reinterpret_cast<std::byte**>(static_cast<std::byte*>(screenContext) +
+            armor_durability_status::sdk::offsets::ScreenContext::mColorHolder);
+        if (!mHolder) return;
+        std::memcpy(mSaved.data(), mHolder, sizeof(mSaved));
+        const std::array<float, 4> white{1.0f, 1.0f, 1.0f, 1.0f};
+        std::memcpy(mHolder, white.data(), sizeof(white));
+        markDirty();
+    }
+
+    ~ScopedShaderColor() {
+        if (!mHolder) return;
+        std::memcpy(mHolder, mSaved.data(), sizeof(mSaved));
+        markDirty();
+    }
+
+    explicit operator bool() const { return mHolder != nullptr; }
+    ScopedShaderColor(const ScopedShaderColor&) = delete;
+    ScopedShaderColor& operator=(const ScopedShaderColor&) = delete;
+
+private:
+    void markDirty() {
+        mHolder[armor_durability_status::sdk::offsets::ShaderColor::mDirty] = std::byte{1};
+    }
+
+    std::byte* mHolder = nullptr;
+    std::array<float, 4> mSaved{};
 };
 
 struct ClientTexture {
@@ -470,13 +504,11 @@ std::array<void*, SlotCount> getHudStacks(void* player) {
     return stacks;
 }
 
-void renderPass(void* context, void*) {
-    if (!context) return;
-    void* client = *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(context) +
-        armor_durability_status::sdk::offsets::ShulkerPreview::MinecraftUIRenderContextClient);
-    if (!client) return;
-    void* knownClient = armor_durability_status::core::gamehooks::clientInstance();
-    if (knownClient && knownClient != client) return;
+// HudCameraRenderer::render only runs for hud_screen, so drawing here keeps the HUD out of
+// the inventory, pause menu, chat and other screens (same as the old version).
+void hudCameraRendererDetour(void* self, void* context, void* client, void* owner, int pass) {
+    if (hudCameraRendererOriginal) hudCameraRendererOriginal(self, context, client, owner, pass);
+    if (!context || !client) return;
     ArmorHudModule* instances[8]{};
     std::size_t count = 0;
     {
@@ -531,7 +563,14 @@ void ArmorHudModule::onInit() {
     itemRendererRenderGuiItemNew = reinterpret_cast<ItemRendererRenderGuiItemNewFn>(
         armor_durability_status::memory::resolve(armor_durability_status::memory::SignatureId::ItemRendererRenderGuiItemNew));
 
-    armor_durability_status::core::uirender::subscribe(renderPass);
+    const auto hudRenderer = armor_durability_status::memory::resolve(
+        armor_durability_status::memory::SignatureId::HudCameraRendererRender);
+    if (hudRenderer && !hudRendererHook) {
+        hudRendererHook = armor_durability_status::hooks::install(
+            reinterpret_cast<void*>(hudRenderer),
+            reinterpret_cast<void*>(hudCameraRendererDetour),
+            reinterpret_cast<void**>(&hudCameraRendererOriginal));
+    }
 }
 
 void ArmorHudModule::onMenuRegistered() {
@@ -923,14 +962,16 @@ void ArmorHudModule::renderNative(void* context, void* client) {
 
     alignas(16) std::byte baseActorRenderContext[armor_durability_status::sdk::offsets::ShulkerPreview::BaseActorRenderContextStorageSize]{};
     void* itemRenderer = nullptr;
+    void* screenContext = nullptr;
     if (canRender) {
-        void* screenContext = *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(context) + armor_durability_status::sdk::offsets::ShulkerPreview::MinecraftUIRenderContextScreenContext);
+        screenContext = *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(context) + armor_durability_status::sdk::offsets::ShulkerPreview::MinecraftUIRenderContextScreenContext);
         void* game = getMinecraftGame(client);
         if (screenContext && game) {
             baseActorRenderContextCtor(baseActorRenderContext, screenContext, client, game);
             itemRenderer = *reinterpret_cast<void**>(baseActorRenderContext + armor_durability_status::sdk::offsets::ShulkerPreview::BaseActorRenderContextItemRenderer);
         }
     }
+    ScopedShaderColor shaderColor(screenContext);
 
     const float uiWidth = full.x1 - full.x0;
     const float uiHeight = full.y1 - full.y0;
