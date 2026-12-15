@@ -352,4 +352,39 @@ void pollOverlayBridge() {
     postTask();
 }
 
+namespace {
+
+JNIEnv* attachedEnv() {
+    thread_local JNIEnv* env = nullptr;
+    if (env) return env;
+    if (!javaVm) return nullptr;
+    JNIEnv* local = nullptr;
+    const jint status = javaVm->GetEnv(reinterpret_cast<void**>(&local), JNI_VERSION_1_6);
+    if (status == JNI_EDETACHED) {
+#if defined(__ANDROID__)
+        if (javaVm->AttachCurrentThread(&local, nullptr) != JNI_OK) return nullptr;
+#else
+        if (javaVm->AttachCurrentThread(reinterpret_cast<void**>(&local), nullptr) != JNI_OK) return nullptr;
+#endif
+    } else if (status != JNI_OK) {
+        return nullptr;
+    }
+    env = local;
+    return env;
+}
+
+} // namespace
+
+bool isHudScreenOpen() {
+    if (!ready.load(std::memory_order_acquire)) return true;
+    JNIEnv* env = attachedEnv();
+    if (!env || !api.input || !api.hudOpen) return true;
+    const jboolean open = env->CallStaticBooleanMethod(api.input, api.hudOpen);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return true;
+    }
+    return open == JNI_TRUE;
+}
+
 }

@@ -12,6 +12,7 @@ namespace {
 #include "core/GameHooks.hpp"
 #include "core/UiRenderPass.hpp"
 #include "core/memory/Hooks.hpp"
+#include "launcher/OverlayBridge.hpp"
 #include "modules/ModuleRegistry.hpp"
 
 #include <armor_durability_status/sdk/world/ActorEquipment.hpp>
@@ -355,13 +356,13 @@ void fillRectangle(void* context, const RectangleArea& rect, const Color& color)
     if (context && fn) fn(context, rect, color);
 }
 
-void flushImages(void* context) {
+void flushImages(void* context, float alpha = 1.0f) {
     using Fn = void (*)(void*, const Color&, float, const HashedString&);
     const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextFlushImages);
     if (!context || !fn) return;
     static const HashedString material("ui_flush");
     static constexpr Color color{1.0f, 1.0f, 1.0f, 1.0f};
-    fn(context, color, 1.0f, material);
+    fn(context, color, alpha, material);
 }
 
 void setHudOpacity(void* context, float opacity) {
@@ -510,7 +511,7 @@ std::array<void*, SlotCount> getHudStacks(void* player) {
 // Fallback path: MinecraftUIRenderContext::finish runs for every screen. It is only used
 // when the HudCameraRenderer vtable hook cannot be installed, so the HUD is not invisible.
 void renderPass(void* context, void*) {
-    if (!context) return;
+    if (!context || !armor_durability_status::launcher::isHudScreenOpen()) return;
     void* client = *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(context) +
         armor_durability_status::sdk::offsets::ShulkerPreview::MinecraftUIRenderContextClient);
     if (!client) return;
@@ -533,7 +534,7 @@ void renderPass(void* context, void*) {
 // the inventory, pause menu, chat and other screens (same as the old version).
 void hudCameraRendererDetour(void* self, void* context, void* client, void* owner, int pass) {
     if (hudCameraRendererOriginal) hudCameraRendererOriginal(self, context, client, owner, pass);
-    if (!context || !client) return;
+    if (!context || !client || !armor_durability_status::launcher::isHudScreenOpen()) return;
     ArmorHudModule* instances[8]{};
     std::size_t count = 0;
     {
@@ -1071,7 +1072,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
             // Copy out ClientTexture before any further getTexture calls
             ClientTexture clientTex = tex.getClientTexture();
             drawImage(context, clientTex, {rect.x, rect.y}, {rect.w, rect.h});
-            flushImages(context);
+            flushImages(context, 0.55f);
         }
 
         // Caps only with hotbar background on. Left=start, right=end.
@@ -1111,7 +1112,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
                     drewCap = true;
                 }
             }
-            if (drewCap) flushImages(context);
+            if (drewCap) flushImages(context, 0.55f);
         }
     }
 

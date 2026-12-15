@@ -8,5 +8,6 @@ void initializeOverlayBridge(JavaVM* vm);
 void setFreelookOverlayVisible(bool visible);
 void resetFreelookOverlay();
 void pollOverlayBridge();
+bool isHudScreenOpen();
 
 }
