@@ -59,6 +59,11 @@ constexpr const char* HotbarStartCapPath = "textures/ui/hotbar_start_cap";
 constexpr const char* HotbarEndCapPath = "textures/ui/hotbar_end_cap";
 constexpr const char* MinecraftLibrary = "libminecraftpe.so";
 
+// Alpha used when flushing the slot backgrounds and caps. 1.0 = use the hotbar texture's own
+// transparency (what the vanilla hotbar does), so the armor/hands slots match the hotbar.
+// Lower it if you want the slots to be more see-through than the hotbar.
+constexpr float HotbarBackgroundAlpha = 1.0f;
+
 // Fixed values, in GUI units: multiplied by the current GUI scale so everything follows it.
 // (At GUI scale 3 these equal the old 48 px item, 22 px text, 6 px text gap and 20 px side gap.)
 constexpr float SlotSizeGui = 16.0f;
@@ -1072,7 +1077,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
             // Copy out ClientTexture before any further getTexture calls
             ClientTexture clientTex = tex.getClientTexture();
             drawImage(context, clientTex, {rect.x, rect.y}, {rect.w, rect.h});
-            flushImages(context, 0.55f);
+            flushImages(context, HotbarBackgroundAlpha);
         }
 
         // Caps only with hotbar background on. Left=start, right=end.
@@ -1112,7 +1117,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
                     drewCap = true;
                 }
             }
-            if (drewCap) flushImages(context, 0.55f);
+            if (drewCap) flushImages(context, HotbarBackgroundAlpha);
         }
     }
 
@@ -1242,12 +1247,15 @@ void ArmorHudModule::renderNative(void* context, void* client) {
         renderedAny = true;
     }
 
-    // Durability bars (no textures), matches durability_bar_atlas.png:
+    // Finish all item / glint drawing first so nothing else can be drawn over the bars afterwards.
+    if (itemRenderer) destroyBaseActorRenderContext(baseActorRenderContext);
+    if (renderedAny) flushImages(context);
+
+    // Durability bars (no textures), matches durability_bar_atlas.png.
+    // Drawn LAST so they sit on the very top layer, above the items and the enchant glint.
     // 16x16 frame, 13x2 black track at (2,13), colored fill = top row, N px wide (N = 0..13).
     // N comes from the percentage of durability remaining. Hidden at full durability (vanilla).
-    // Flush before bars so item/glint batches do not swallow the solid fills (Hands was affected).
     if (canRender) {
-        if (renderedAny) flushImages(context);
         bool drewBar = false;
         for (std::size_t i = 0; i < SlotCount; ++i) {
             const SlotConfig& slot = config.slots[i];
@@ -1293,9 +1301,6 @@ void ArmorHudModule::renderNative(void* context, void* client) {
         }
         if (drewBar) flushImages(context);
     }
-
-    if (itemRenderer) destroyBaseActorRenderContext(baseActorRenderContext);
-    if (renderedAny) flushImages(context);
 }
 
 void ArmorHudModule::onFrame() {
@@ -1308,6 +1313,13 @@ void ArmorHudModule::onFrame() {
         hasItems[i] = m_runtime[i].hasItem.load(std::memory_order_acquire);
     applyGroupLayout(config, hasItems);
     submitEditorElements(config, hasItems);
+
+    // Overlay text (stack counts + durability numbers) must only appear on the HUD screen,
+    // not in the inventory, pause menu, chat, etc. Clear anything submitted earlier and stop.
+    if (!armor_durability_status::launcher::isHudScreenOpen()) {
+        pl::modmenu::submitDrawCommands(moduleId, std::span<const pl::modmenu::DrawCommand>{});
+        return;
+    }
 
     std::vector<pl::modmenu::DrawCommand> commands;
     commands.reserve(SlotCount * 2);
