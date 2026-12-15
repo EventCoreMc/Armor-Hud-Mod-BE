@@ -59,10 +59,11 @@ constexpr const char* HotbarStartCapPath = "textures/ui/hotbar_start_cap";
 constexpr const char* HotbarEndCapPath = "textures/ui/hotbar_end_cap";
 constexpr const char* MinecraftLibrary = "libminecraftpe.so";
 
-// Alpha used when flushing the slot backgrounds and caps. 1.0 = use the hotbar texture's own
-// transparency (what the vanilla hotbar does), so the armor/hands slots match the hotbar.
-// Lower it if you want the slots to be more see-through than the hotbar.
-constexpr float HotbarBackgroundAlpha = 1.0f;
+// Vanilla hotbar tiles are ~73% opaque (hotbar_*.png alpha 186/255); the end caps use 0.65
+// in hud_screen.json. Flush the mod tiles with these values so the slot backgrounds are
+// see-through like the vanilla hotbar slots.
+constexpr float HotbarSlotAlpha = 186.0f / 255.0f;
+constexpr float HotbarCapAlpha = 0.65f;
 
 // Fixed values, in GUI units: multiplied by the current GUI scale so everything follows it.
 // (At GUI scale 3 these equal the old 48 px item, 22 px text, 6 px text gap and 20 px side gap.)
@@ -1077,7 +1078,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
             // Copy out ClientTexture before any further getTexture calls
             ClientTexture clientTex = tex.getClientTexture();
             drawImage(context, clientTex, {rect.x, rect.y}, {rect.w, rect.h});
-            flushImages(context, HotbarBackgroundAlpha);
+            flushImages(context, HotbarSlotAlpha);
         }
 
         // Caps only with hotbar background on. Left=start, right=end.
@@ -1117,7 +1118,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
                     drewCap = true;
                 }
             }
-            if (drewCap) flushImages(context, HotbarBackgroundAlpha);
+            if (drewCap) flushImages(context, HotbarCapAlpha);
         }
     }
 

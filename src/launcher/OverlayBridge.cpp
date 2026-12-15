@@ -18,6 +18,7 @@ constexpr const char* buttonId = "armor_durability_status.Freelook.Button";
 constexpr const char* positionKey = "external_button:armor_durability_status.Freelook.Button";
 JavaVM* javaVm = nullptr;
 std::atomic_bool ready{false};
+std::atomic_bool hudStateReady{false};
 std::atomic_bool queued{false};
 std::atomic_bool visible{false};
 std::atomic_bool reset{false};
@@ -258,6 +259,24 @@ void initializeOverlayBridge(JavaVM* vm) {
     if (!env) return;
     try {
         Java java(env);
+        // Look up the HUD screen state first. It must work even if the rest of the overlay
+        // bridge cannot be set up, so the HUD gate is not disabled.
+        auto hudInput = env->FindClass("org/levimc/launcher/preloader/PreloaderInput");
+        if (!hudInput) {
+            env->ExceptionClear();
+        } else {
+            auto hudOpen = env->GetStaticMethodID(hudInput, "isHudScreenOpen", "()Z");
+            auto menuOpen = env->GetStaticMethodID(hudInput, "isShowingMenu", "()Z");
+            auto pauseOpen = env->GetStaticMethodID(hudInput, "isPauseMenuOpen", "()Z");
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            if (hudOpen && menuOpen && pauseOpen) {
+                api.input = static_cast<jclass>(env->NewGlobalRef(hudInput));
+                api.hudOpen = hudOpen;
+                api.menuOpen = menuOpen;
+                api.pauseOpen = pauseOpen;
+                if (api.input) hudStateReady.store(true, std::memory_order_release);
+            }
+        }
         auto manager = env->FindClass("org/levimc/launcher/core/mods/inbuilt/overlay/InbuiltOverlayManager");
         if (!manager) return;
         auto task = env->FindClass("armor_durability_status/OverlayTask");
@@ -376,15 +395,23 @@ JNIEnv* attachedEnv() {
 } // namespace
 
 bool isHudScreenOpen() {
-    if (!ready.load(std::memory_order_acquire)) return true;
+    if (!hudStateReady.load(std::memory_order_acquire)) return true;
     JNIEnv* env = attachedEnv();
-    if (!env || !api.input || !api.hudOpen) return true;
-    const jboolean open = env->CallStaticBooleanMethod(api.input, api.hudOpen);
-    if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        return true;
-    }
-    return open == JNI_TRUE;
+    if (!env || !api.input || !api.hudOpen || !api.menuOpen || !api.pauseOpen) return true;
+    auto call = [&](jmethodID method, bool fallback) {
+        const jboolean value = env->CallStaticBooleanMethod(api.input, method);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            return fallback;
+        }
+        return value == JNI_TRUE;
+    };
+    // Same check the mod menu overlay uses to show HUD text: the HUD screen must be open,
+    // and no menu (inventory, chat, containers, ...) or pause screen may be showing.
+    if (!call(api.hudOpen, true)) return false;
+    if (call(api.menuOpen, false)) return false;
+    if (call(api.pauseOpen, false)) return false;
+    return true;
 }
 
 }
