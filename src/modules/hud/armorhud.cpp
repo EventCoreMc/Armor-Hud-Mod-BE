@@ -39,13 +39,29 @@ namespace {
 // ---------------------------------------------------------------------------
 // Layout constants (GUI units, same values as uku's Armor Hud)
 // ---------------------------------------------------------------------------
-constexpr float kStepGui = 20.0f;
-constexpr float kSizeGui = 22.0f;
+constexpr float kStepGui = 20.0f;            // old slot cell width (horizontal step)
+constexpr float kSizeGui = 22.0f;            // old slot cell height (and offhand box)
+constexpr float kVerticalStepGui = 22.0f;    // old slot cell height (vertical step)
 constexpr float kOffhandOffsetGui = 29.0f;
 constexpr float kAttackIndicatorOffsetGui = 23.0f;
 constexpr float kWarningSizeGui = 8.0f;
-constexpr float kItemInsetGui = 3.0f;
+constexpr float kItemInsetXGui = 2.0f;
+constexpr float kItemInsetYGui = 3.0f;
 constexpr float kVanillaItemSize = 16.0f;
+constexpr const char* kHotbarTexturePath = "textures/ui/hotbar_1";
+constexpr std::array<const char*, 4> kHotbarPiecePaths{
+    "textures/ui/hotbar_0",
+    "textures/ui/hotbar_1",
+    "textures/ui/hotbar_2",
+    "textures/ui/hotbar_3"
+};
+constexpr const char* kHotbarStartCapPath = "textures/ui/hotbar_start_cap";
+constexpr const char* kHotbarEndCapPath = "textures/ui/hotbar_end_cap";
+constexpr float kHotbarSlotAlpha = 186.0f / 255.0f;
+constexpr float kHotbarCapAlpha = 0.65f;
+constexpr const char* kArmorSlotOverlayPath = "textures/ui/armors_slot_overlay";
+constexpr std::size_t kArmorSlotOverlayFrames = 4;
+constexpr const char* kWarningImageId = "armor_durability_status.warn";
 constexpr float kTextLineHeightGui = 9.0f;
 constexpr float kTextSizeGui = 8.0f;
 constexpr float kTextInkHeightGui = 7.0f;
@@ -76,6 +92,7 @@ const unsigned char kMinecraftFont[] = {
 };
 constexpr const char* kMinecraftFontId = "armor_durability_status.minecraft";
 std::atomic_bool minecraftFontRegistered{false};
+std::atomic_bool warningImageRegistered{false};
 
 void ensureMinecraftFont() {
     if (minecraftFontRegistered.load(std::memory_order_acquire)) return;
@@ -398,6 +415,14 @@ private:
     std::array<float, 4> mSaved{};
 };
 
+struct ClientTexture {
+    std::byte storage[24]{};
+};
+
+struct BedrockTextureData {
+    ClientTexture clientTexture;
+};
+
 class ResourceLocation {
 public:
     enum class FileSystem : int { UserPackage = 0 };
@@ -413,6 +438,17 @@ public:
         for (unsigned char ch : path) hash = static_cast<std::uint64_t>(ch) ^ (prime * hash);
         pathHash = hash;
         fullHash = pathHash ^ static_cast<std::uint64_t>(fileSystem);
+    }
+};
+
+class TexturePtr {
+public:
+    std::shared_ptr<const BedrockTextureData> clientTexture;
+    std::shared_ptr<ResourceLocation> resourceLocation;
+
+    const ClientTexture& getClientTexture() const {
+        static const ClientTexture empty{};
+        return clientTexture ? clientTexture->clientTexture : empty;
     }
 };
 
@@ -435,7 +471,6 @@ public:
 };
 
 using HudCameraRendererFn = void (*)(void*, void*, void*, void*, int);
-using HudMobEffectsRendererFn = void (*)(void*, void*, void*, void*, int);
 using BaseActorRenderContextCtorFn = void (*)(void*, void*, void*, void*);
 using NbtTreeFindFn = void* (*)(void*, const void*);
 using ItemStackBaseGetRawNameIdFn = std::string (*)(void*);
@@ -452,7 +487,6 @@ namespace mem = armor_durability_status::memory;
 namespace offsets = armor_durability_status::sdk::offsets;
 
 HudCameraRendererFn hudCameraRendererOriginal = nullptr;
-HudMobEffectsRendererFn mobEffectsRendererOriginal = nullptr;
 BaseActorRenderContextCtorFn baseActorRenderContextCtor = nullptr;
 NbtTreeFindFn nbtTreeFind = nullptr;
 ItemStackBaseGetRawNameIdFn itemStackBaseGetRawNameId = nullptr;
@@ -460,8 +494,6 @@ ItemRendererRenderGuiItemNewFn itemRendererRenderGuiItemNew = nullptr;
 std::vector<ArmorHudModule*> moduleInstances;
 std::mutex moduleInstancesMutex;
 armor_durability_status::hooks::Handle hudRendererHook = nullptr;
-armor_durability_status::hooks::Handle mobEffectsHook = nullptr;
-std::atomic<ArmorHudModule*> moduleInstance{nullptr};
 
 template <class Function>
 Function resolveFunction(mem::SignatureId id) {
@@ -517,6 +549,19 @@ RectangleArea getFullClippingRectangle(void* context) {
     using Fn = RectangleArea (*)(void*);
     const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextGetFullClippingRectangle);
     return context && fn ? fn(context) : RectangleArea{};
+}
+
+TexturePtr getTexture(void* context, const ResourceLocation& location) {
+    using Fn = TexturePtr (*)(void*, const ResourceLocation&, bool);
+    const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextGetTexture);
+    return context && fn ? fn(context, location, false) : TexturePtr{};
+}
+
+void drawImage(void* context, const ClientTexture& texture, const UiVec2& position, const UiVec2& size,
+               UiVec2 uv = {0.0f, 0.0f}, UiVec2 uvSize = {1.0f, 1.0f}) {
+    using Fn = void (*)(void*, const ClientTexture&, const UiVec2&, const UiVec2&, const UiVec2&, const UiVec2&, bool);
+    const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextDrawImage);
+    if (context && fn) fn(context, texture, position, size, uv, uvSize, false);
 }
 
 void fillRectangle(void* context, const RectangleArea& rect, const Color& color) {
@@ -658,13 +703,13 @@ int getSelectedHotbarSlot(void* player) {
 // Code-drawn art
 // ---------------------------------------------------------------------------
 
-// Draws a translucent rounded panel pixel-by-pixel with non-overlapping alpha runs.
-// style: 0 = Hotbar, 1 = Rounded Corners, 2 = Rounded, 3 = None.
+// Draws a translucent rounded panel with a few rectangles (fast path).
+// style: 0 = Hotbar fallback, 1 = Rounded Corners, 2 = Rounded.
 void drawPanel(void* context, float nx, float ny, float widthGui, float heightGui, int style, bool vertical, int count) {
-    if (style == 3 || widthGui <= 1.0f || heightGui <= 1.0f) return;
+    if (widthGui <= 1.0f || heightGui <= 1.0f) return;
     const int iw = std::max(2, static_cast<int>(std::lround(widthGui)));
     const int ih = std::max(2, static_cast<int>(std::lround(heightGui)));
-    const int radius = (style == 1) ? 4 : 3;
+    const int radius = (style == 2) ? 4 : 3;
     const bool dividers = (style == 0 || style == 1);
     const Color border = {0.0f, 0.0f, 0.0f, 0.84f};
     const Color fill = (style == 2) ? Color{0.055f, 0.055f, 0.055f, 0.62f} : Color{0.045f, 0.045f, 0.045f, 0.58f};
@@ -672,153 +717,96 @@ void drawPanel(void* context, float nx, float ny, float widthGui, float heightGu
     const Color innerShadow = {0.0f, 0.0f, 0.0f, 0.24f};
     const Color divider = {0.0f, 0.0f, 0.0f, 0.34f};
 
-    auto cornerInset = [&](int row) {
-        const int d = std::min(row, ih - 1 - row);
-        return d >= radius ? 0 : (radius - 1 - d);
+    const int r = std::min(radius, std::min(iw / 2, ih / 2));
+    auto rect = [&](float x0, float y0, float x1, float y1, const Color& color) {
+        if (x1 > x0 && y1 > y0) fillRectangle(context, {nx + x0, nx + x1, ny + y0, ny + y1}, color);
     };
 
-    for (int row = 0; row < ih; ++row) {
-        const int inset = cornerInset(row);
-        if (iw - inset * 2 <= 0) continue;
-        const float x0 = nx + static_cast<float>(inset);
-        const float x1 = nx + static_cast<float>(iw - inset);
-        const float y0 = ny + static_cast<float>(row);
-        const float y1 = y0 + 1.0f;
-        if (row == 0 || row == ih - 1 || iw - inset * 2 <= 2) {
-            fillRectangle(context, {x0, x1, y0, y1}, border);
-        } else {
-            fillRectangle(context, {x0, x0 + 1.0f, y0, y1}, border);
-            fillRectangle(context, {x0 + 1.0f, x1 - 1.0f, y0, y1}, fill);
-            fillRectangle(context, {x1 - 1.0f, x1, y0, y1}, border);
+    // Rounded corner rows (1 px border outline).
+    for (int row = 0; row < r; ++row) {
+        const int inset = r - 1 - row;
+        const float x0 = static_cast<float>(inset);
+        const float x1 = static_cast<float>(iw - inset);
+        rect(x0, static_cast<float>(row), x1, static_cast<float>(row + 1), border);
+        rect(x0, static_cast<float>(ih - 1 - row), x1, static_cast<float>(ih - row), border);
+    }
+    const float midTop = static_cast<float>(r - 1);
+    const float midBottom = static_cast<float>(ih - r + 1);
+    if (midBottom > midTop) {
+        rect(0.0f, midTop, static_cast<float>(iw), midBottom, border);
+        rect(1.0f, midTop, static_cast<float>(iw - 1), midBottom, fill);
+    }
+    for (int row = 1; row < r; ++row) {
+        const int inset = r - 1 - row;
+        const float x0 = static_cast<float>(inset + 1);
+        const float x1 = static_cast<float>(iw - inset - 1);
+        if (x1 > x0) {
+            rect(x0, static_cast<float>(row), x1, static_cast<float>(row + 1), fill);
+            rect(x0, static_cast<float>(ih - 1 - row), x1, static_cast<float>(ih - row), fill);
         }
     }
 
     // Subtle inner top highlight and bottom shadow.
     if (ih >= 6 && iw >= 6) {
-        const int inset1 = cornerInset(1);
-        fillRectangle(context,
-            {nx + inset1 + 1.0f, nx + iw - inset1 - 1.0f, ny + 1.0f, ny + 2.0f}, highlight);
-        const int inset2 = cornerInset(ih - 2);
-        fillRectangle(context,
-            {nx + inset2 + 1.0f, nx + iw - inset2 - 1.0f, ny + ih - 2.0f, ny + ih - 1.0f}, innerShadow);
+        const int inset = r > 1 ? r - 2 : 0;
+        rect(static_cast<float>(inset + 1), 1.0f, static_cast<float>(iw - inset - 1), 2.0f, highlight);
+        rect(static_cast<float>(inset + 1), static_cast<float>(ih - 2), static_cast<float>(iw - inset - 1), static_cast<float>(ih - 1), innerShadow);
     }
 
     if (dividers && count > 1) {
         if (!vertical) {
             for (int k = 1; k < count; ++k) {
-                const float x = nx + static_cast<float>(k) * kStepGui;
-                if (x > nx + 2.0f && x < nx + iw - 2.0f) {
-                    fillRectangle(context, {x, x + 1.0f, ny + 2.0f, ny + ih - 2.0f}, divider);
+                const float x = static_cast<float>(k) * kStepGui;
+                if (x > 2.0f && x < static_cast<float>(iw) - 2.0f) {
+                    rect(x, 2.0f, x + 1.0f, static_cast<float>(ih) - 2.0f, divider);
                 }
             }
         } else {
             for (int k = 1; k < count; ++k) {
-                const float y = ny + static_cast<float>(k) * kStepGui;
-                if (y > ny + 2.0f && y < ny + ih - 2.0f) {
-                    fillRectangle(context, {nx + 2.0f, nx + iw - 2.0f, y, y + 1.0f}, divider);
+                const float y = static_cast<float>(k) * kVerticalStepGui;
+                if (y > 2.0f && y < static_cast<float>(ih) - 2.0f) {
+                    rect(2.0f, y, static_cast<float>(iw) - 2.0f, y + 1.0f, divider);
                 }
             }
         }
     }
 }
 
-// 16x16 code-drawn empty armor slot icons: 0 helmet, 1 chestplate, 2 leggings, 3 boots.
-// '.' transparent, 'o' outline, 'f' fill.
-constexpr const char* kEmptyArmorIcons[4][16] = {
-    {
-        "................",
-        ".....oooooo.....",
-        "...oooffffooo...",
-        "..ooffffffffoo..",
-        ".ooffffffffffoo.",
-        ".ofoooooooooofo.",
-        ".ofo........ofo.",
-        ".ofo........ofo.",
-        ".ofo........ofo.",
-        ".ofo........ofo.",
-        ".ofo........ofo.",
-        ".ooo........ooo.",
-        "..ooo......ooo..",
-        "..oooooooooooo..",
-        "................",
-        "................",
-    },
-    {
-        "................",
-        "..ooo......ooo..",
-        ".oofoo....oofoo.",
-        ".offfoooooofffo.",
-        ".offffffffffffo.",
-        ".offffffffffffo.",
-        ".ooffooooooffoo.",
-        "..offo....offo..",
-        "..oofo....ofoo..",
-        "...ofoo..oofo...",
-        "...offo..offo...",
-        "...offo..offo...",
-        "...oofo..ofoo...",
-        "....ooo..ooo....",
-        "................",
-        "................",
-    },
-    {
-        "................",
-        "...oooooooooo...",
-        "..ooffffffffoo..",
-        "..offffffffffo..",
-        "..offffffffffo..",
-        "..ooffooooffoo..",
-        "...offo..offo...",
-        "...offo..offo...",
-        "...offo..offo...",
-        "...offo..offo...",
-        "...offo..offo...",
-        "...offo..offo...",
-        "...offo..offo...",
-        "...ofoo..oofo...",
-        "...ooo....ooo...",
-        "................",
-    },
-    {
-        "................",
-        "................",
-        "...oooo..oooo...",
-        "...offo..offo...",
-        "...offo..offo...",
-        "...offo..offo...",
-        "...offo..offo...",
-        "...offo..offo...",
-        "...offo..offo...",
-        "...offo..offo...",
-        "..ooffo..offoo..",
-        "..offfo..offfo..",
-        "..offfo..offfo..",
-        ".oooooo..oooooo.",
-        "................",
-        "................",
-    },
-};
-
-void drawEmptyArmorIcon(void* context, float nx, float ny, int pieceIndex) {
-    if (pieceIndex < 0 || pieceIndex >= 4) return;
-    const Color outline = {0.12f, 0.12f, 0.12f, 0.88f};
-    const Color body = {0.45f, 0.45f, 0.45f, 0.78f};
-    const char* const* rows = kEmptyArmorIcons[pieceIndex];
-    for (int row = 0; row < 16; ++row) {
-        const char* line = rows[row];
-        int col = 0;
-        while (col < 16) {
-            const char c = line[col];
-            if (c == '.') { ++col; continue; }
-            int end = col + 1;
-            while (end < 16 && line[end] == c) ++end;
-            const Color& color = (c == 'o') ? outline : body;
-            fillRectangle(context,
-                {nx + static_cast<float>(col), nx + static_cast<float>(end), ny + static_cast<float>(row), ny + static_cast<float>(row + 1)},
-                color);
-            col = end;
+// Old fast method: Bedrock's built-in hotbar slot textures (no resource pack).
+bool drawHotbarTiles(void* context, float ox, float oy, float stripX, float stripY, int count, bool vertical) {
+    if (count <= 0) return false;
+    bool drewAny = false;
+    for (int i = 0; i < count; ++i) {
+        const float cellX = stripX + (vertical ? 0.0f : kStepGui * static_cast<float>(i));
+        const float cellY = stripY + (vertical ? kVerticalStepGui * static_cast<float>(i) : 0.0f);
+        const int pathIndex = std::clamp(i, 0, 3);
+        TexturePtr tex = getTexture(context, ResourceLocation(kHotbarPiecePaths[static_cast<std::size_t>(pathIndex)]));
+        if (!tex.clientTexture) tex = getTexture(context, ResourceLocation(kHotbarTexturePath));
+        if (!tex.clientTexture) continue;
+        drawImage(context, tex.getClientTexture(), {ox + cellX, oy + cellY}, {kStepGui, kSizeGui});
+        flushImages(context, kHotbarSlotAlpha);
+        drewAny = true;
+    }
+    if (!drewAny) return false;
+    if (!vertical) {
+        TexturePtr startCap = getTexture(context, ResourceLocation(kHotbarStartCapPath));
+        TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
+        if (startCap.clientTexture || endCap.clientTexture) {
+            const float firstX = stripX;
+            const float lastX = stripX + kStepGui * static_cast<float>(count);
+            bool drewCap = false;
+            if (startCap.clientTexture) {
+                drawImage(context, startCap.getClientTexture(), {ox + firstX - 1.0f, oy + stripY}, {1.0f, kSizeGui});
+                drewCap = true;
+            }
+            if (endCap.clientTexture) {
+                drawImage(context, endCap.getClientTexture(), {ox + lastX, oy + stripY}, {1.0f, kSizeGui});
+                drewCap = true;
+            }
+            if (drewCap) flushImages(context, kHotbarCapAlpha);
         }
     }
+    return true;
 }
 
 // uku's 8x8 warning icon (warn.png) reproduced as code pixel data.
@@ -846,6 +834,35 @@ constexpr Rgb kWarningPalette[9] = {
     {116, 10, 10},
 };
 
+// Code-generated RGBA warning image, registered with the overlay once.
+// This replaces dozens of per-pixel native rectangles with one cached overlay image.
+std::array<std::uint8_t, 8 * 8 * 4> buildWarningRgba() {
+    std::array<std::uint8_t, 8 * 8 * 4> pixels{};
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            const std::uint8_t index = kWarningPixels[y][x];
+            if (index == 0) continue;
+            const Rgb color = kWarningPalette[index];
+            const std::size_t offset = static_cast<std::size_t>((y * 8 + x) * 4);
+            pixels[offset] = color.r;
+            pixels[offset + 1] = color.g;
+            pixels[offset + 2] = color.b;
+            pixels[offset + 3] = 255;
+        }
+    }
+    return pixels;
+}
+
+void ensureWarningImage() {
+    if (warningImageRegistered.load(std::memory_order_acquire)) return;
+    static const std::array<std::uint8_t, 8 * 8 * 4> pixels = buildWarningRgba();
+    if (pl::modmenu::registerImage(kWarningImageId,
+            std::span<const unsigned char>(pixels.data(), pixels.size()), 8, 8)) {
+        warningImageRegistered.store(true, std::memory_order_release);
+    }
+}
+
+// Fallback only used if the overlay cannot register images.
 void drawWarningIcon(void* context, float nx, float ny) {
     for (int row = 0; row < 8; ++row) {
         int col = 0;
@@ -874,6 +891,29 @@ struct ArmorInfo {
     int maxDamage = 0;
     int count = 0;
 };
+
+// Old fast method: vanilla empty armor-slot icons from Bedrock's built-in strip texture.
+bool drawEmptyArmorIcons(void* context, float ox, float oy, float stripX, float stripY,
+                         const std::array<ArmorInfo, kArmorSlotCount>& entries, int entryCount, bool vertical) {
+    if (entryCount <= 0) return false;
+    TexturePtr overlay = getTexture(context, ResourceLocation(kArmorSlotOverlayPath));
+    if (!overlay.clientTexture) return false;
+    const ClientTexture clientTex = overlay.getClientTexture();
+    constexpr float frameWidth = 1.0f / static_cast<float>(kArmorSlotOverlayFrames);
+    bool drewAny = false;
+    for (int i = 0; i < entryCount; ++i) {
+        const ArmorInfo& entry = entries[static_cast<std::size_t>(i)];
+        if (entry.hasItem || entry.piece < 0 || entry.piece >= 4) continue;
+        const float slotX = stripX + (vertical ? 0.0f : kStepGui * static_cast<float>(i));
+        const float slotY = stripY + (vertical ? kVerticalStepGui * static_cast<float>(i) : 0.0f);
+        drawImage(context, clientTex,
+                  {ox + slotX + kItemInsetXGui, oy + slotY + kItemInsetYGui},
+                  {kVanillaItemSize, kVanillaItemSize},
+                  {static_cast<float>(entry.piece) * frameWidth, 0.0f}, {frameWidth, 1.0f});
+        drewAny = true;
+    }
+    return drewAny;
+}
 
 struct HandInfo {
     void* stack = nullptr;
@@ -922,34 +962,6 @@ void hudCameraRendererDetour(void* self, void* context, void* client, void* owne
     }
 }
 
-// Best-effort shift of Bedrock's status effect icons (HudMobEffectsRenderer owner UIControl).
-void hudMobEffectsRendererDetour(void* self, void* context, void* client, void* owner, int pass) {
-    ArmorHudModule* mod = moduleInstance.load(std::memory_order_acquire);
-    float shift = 0.0f;
-    if (mod && owner && armor_durability_status::launcher::isHudScreenOpen()) {
-        shift = mod->effectsPushShiftGui();
-    }
-    std::byte* ownerBytes = static_cast<std::byte*>(owner);
-    float oldCachedY = 0.0f;
-    float oldRelativeY = 0.0f;
-    bool shifted = false;
-    if (shift > 0.0f && shift < 2000.0f && ownerBytes) {
-        // UIControl: +0x14 cachedPosition.y, +0x3C parentRelativePosition.y.
-        std::memcpy(&oldCachedY, ownerBytes + 0x14, sizeof(float));
-        std::memcpy(&oldRelativeY, ownerBytes + 0x3C, sizeof(float));
-        const float newCachedY = oldCachedY + shift;
-        const float newRelativeY = oldRelativeY + shift;
-        std::memcpy(ownerBytes + 0x14, &newCachedY, sizeof(float));
-        std::memcpy(ownerBytes + 0x3C, &newRelativeY, sizeof(float));
-        shifted = true;
-    }
-    if (mobEffectsRendererOriginal) mobEffectsRendererOriginal(self, context, client, owner, pass);
-    if (shifted) {
-        std::memcpy(ownerBytes + 0x14, &oldCachedY, sizeof(float));
-        std::memcpy(ownerBytes + 0x3C, &oldRelativeY, sizeof(float));
-    }
-}
-
 } // namespace
 
 // ===========================================================================
@@ -963,7 +975,6 @@ ArmorHudModule::ArmorHudModule()
     keybindActive = true;
     hideInHudEditor = true;
     updateEnabledState();
-    moduleInstance.store(this, std::memory_order_release);
     {
         std::lock_guard lock(moduleInstancesMutex);
         moduleInstances.push_back(this);
@@ -977,25 +988,18 @@ ArmorHudModule::~ArmorHudModule() {
         moduleInstances.erase(std::remove(moduleInstances.begin(), moduleInstances.end(), this), moduleInstances.end());
         last = moduleInstances.empty();
     }
-    if (moduleInstance.load(std::memory_order_acquire) == this) {
-        moduleInstance.store(nullptr, std::memory_order_release);
-    }
     if (last) {
         if (hudRendererHook) {
             armor_durability_status::hooks::remove(hudRendererHook);
             hudRendererHook = nullptr;
             hudCameraRendererOriginal = nullptr;
         }
-        if (mobEffectsHook) {
-            armor_durability_status::hooks::remove(mobEffectsHook);
-            mobEffectsHook = nullptr;
-            mobEffectsRendererOriginal = nullptr;
-        }
     }
 }
 
 void ArmorHudModule::onInit() {
     ensureMinecraftFont();
+    ensureWarningImage();
     baseActorRenderContextCtor = reinterpret_cast<BaseActorRenderContextCtorFn>(
         mem::resolve(mem::SignatureId::BaseActorRenderContextCtor));
     nbtTreeFind = reinterpret_cast<NbtTreeFindFn>(mem::resolve(mem::SignatureId::NbtTreeFind));
@@ -1015,14 +1019,6 @@ void ArmorHudModule::onInit() {
     if (!hudRendererHook) {
         armor_durability_status::core::uirender::subscribe(renderPass);
     }
-
-    const std::uintptr_t effectsRenderer = mem::resolve(mem::SignatureId::HudMobEffectsRendererRender);
-    if (effectsRenderer && !mobEffectsHook) {
-        mobEffectsHook = armor_durability_status::hooks::install(
-            reinterpret_cast<void*>(effectsRenderer),
-            reinterpret_cast<void*>(hudMobEffectsRendererDetour),
-            reinterpret_cast<void**>(&mobEffectsRendererOriginal));
-    }
 }
 
 ArmorHudModule::Config ArmorHudModule::snapshotConfig() const {
@@ -1030,12 +1026,7 @@ ArmorHudModule::Config ArmorHudModule::snapshotConfig() const {
     return m_config;
 }
 
-float ArmorHudModule::effectsPushShiftGui() const {
-    return m_effectsPushShiftGui.load(std::memory_order_acquire);
-}
-
 void ArmorHudModule::onDisable() {
-    m_effectsPushShiftGui.store(0.0f, std::memory_order_release);
     {
         std::lock_guard lock(m_frameMutex);
         m_frame = FrameState{};
@@ -1123,12 +1114,6 @@ void ArmorHudModule::onMenuRegistered() {
     addChoice("side", "Side", "position", "left", sideToken(cfg.side), {{"left", "Left"}, {"right", "Right"}});
     addChoice("orientation", "Orientation", "position", "horizontal", orientationToken(cfg.orientation),
               {{"horizontal", "Horizontal"}, {"vertical", "Vertical"}});
-    addToggle("pushBossbars", "Push Bossbars", "position", true, cfg.pushBossbars,
-              "Reserve space above boss bars when anchored to Top Center (Bedrock UI hook unavailable - reserved)");
-    addToggle("pushStatusEffectIcons", "Push Effect Icons", "position", true, cfg.pushStatusEffectIcons,
-              "Shift status effect icons down below the HUD when anchored to Top and Right");
-    addToggle("pushSubtitles", "Push Subtitles", "position", true, cfg.pushSubtitles,
-              "Lift subtitles above the HUD when anchored to Bottom and Right (Bedrock UI hook unavailable - reserved)");
     addIntSlider("offsetX", "X Offset", "position", -1000, 1000, 0, cfg.offsetX);
     addIntSlider("offsetY", "Y Offset", "position", -1000, 1000, 0, cfg.offsetY);
 
@@ -1197,12 +1182,6 @@ bool ArmorHudModule::onMenuConfigChanged(std::string_view key, std::string_view 
         m_config.side = parseSideValue(value, m_config.side);
     } else if (key == "orientation") {
         m_config.orientation = parseOrientationValue(value, m_config.orientation);
-    } else if (key == "pushBossbars") {
-        updateBool(m_config.pushBossbars);
-    } else if (key == "pushStatusEffectIcons") {
-        updateBool(m_config.pushStatusEffectIcons);
-    } else if (key == "pushSubtitles") {
-        updateBool(m_config.pushSubtitles);
     } else if (key == "offsetX") {
         updateInt(m_config.offsetX, -1000, 1000);
     } else if (key == "offsetY") {
@@ -1279,9 +1258,6 @@ void ArmorHudModule::loadConfig(const nlohmann::json& j) {
     if (readString("anchor", text)) m_config.anchor = parseAnchorValue(text, m_config.anchor);
     if (readString("side", text)) m_config.side = parseSideValue(text, m_config.side);
     if (readString("orientation", text)) m_config.orientation = parseOrientationValue(text, m_config.orientation);
-    readBool("pushBossbars", m_config.pushBossbars);
-    readBool("pushStatusEffectIcons", m_config.pushStatusEffectIcons);
-    readBool("pushSubtitles", m_config.pushSubtitles);
     readInt("offsetX", m_config.offsetX, -1000, 1000);
     readInt("offsetY", m_config.offsetY, -1000, 1000);
     readBool("playBreakSound", m_config.playBreakSound);
@@ -1354,9 +1330,6 @@ void ArmorHudModule::saveConfig(nlohmann::json& j) {
     j["anchor"] = anchorToken(m_config.anchor);
     j["side"] = sideToken(m_config.side);
     j["orientation"] = orientationToken(m_config.orientation);
-    j["pushBossbars"] = m_config.pushBossbars;
-    j["pushStatusEffectIcons"] = m_config.pushStatusEffectIcons;
-    j["pushSubtitles"] = m_config.pushSubtitles;
     j["offsetX"] = m_config.offsetX;
     j["offsetY"] = m_config.offsetY;
     j["playBreakSound"] = m_config.playBreakSound;
@@ -1374,7 +1347,6 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     if (!context || !client || !baseActorRenderContextCtor || !itemRendererRenderGuiItemNew) {
         std::lock_guard lock(m_frameMutex);
         m_frame = std::move(frame);
-        m_effectsPushShiftGui.store(0.0f, std::memory_order_release);
         return;
     }
 
@@ -1382,7 +1354,6 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     if (!localPlayer) {
         std::lock_guard lock(m_frameMutex);
         m_frame = std::move(frame);
-        m_effectsPushShiftGui.store(0.0f, std::memory_order_release);
         return;
     }
 
@@ -1445,7 +1416,6 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     if (!canRender) {
         std::lock_guard lock(m_frameMutex);
         m_frame = std::move(frame);
-        m_effectsPushShiftGui.store(0.0f, std::memory_order_release);
         return;
     }
 
@@ -1466,37 +1436,39 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     };
 
     // Filter armor pieces like ArmorHudMod#getArmorItems.
-    std::vector<ArmorInfo> entries;
+    std::array<ArmorInfo, kArmorSlotCount> entries{};
+    int entryCount = 0;
+    auto addEntry = [&](const ArmorInfo& piece) {
+        if (entryCount < static_cast<int>(entries.size())) entries[static_cast<std::size_t>(entryCount++)] = piece;
+    };
     bool anyArmorPresent = false;
     for (const auto& piece : armor) anyArmorPresent = anyArmorPresent || piece.hasItem;
     switch (config.widgetShown) {
         case WidgetShown::Always:
-            entries.assign(armor.begin(), armor.end());
+            for (const auto& piece : armor) addEntry(piece);
             break;
         case WidgetShown::IfAnyPresent:
-            if (anyArmorPresent) entries.assign(armor.begin(), armor.end());
+            if (anyArmorPresent) for (const auto& piece : armor) addEntry(piece);
             break;
         case WidgetShown::NotEmpty:
-            for (const auto& piece : armor) if (piece.hasItem) entries.push_back(piece);
+            for (const auto& piece : armor) if (piece.hasItem) addEntry(piece);
             break;
         case WidgetShown::DamagedPieces:
-            for (const auto& piece : armor) if (showWarning(piece.hasItem, piece.damage, piece.maxDamage)) entries.push_back(piece);
+            for (const auto& piece : armor) if (showWarning(piece.hasItem, piece.damage, piece.maxDamage)) addEntry(piece);
             break;
     }
-    if (config.reversed) std::reverse(entries.begin(), entries.end());
+    if (config.reversed) std::reverse(entries.begin(), entries.begin() + entryCount);
 
-    const bool widgetVisible = !entries.empty();
+    const bool widgetVisible = entryCount > 0;
     float widgetX = 0.0f;
     float widgetY = 0.0f;
     float widgetWidth = 0.0f;
     float widgetHeight = 0.0f;
-    float effectiveBottom = 0.0f;
 
     if (widgetVisible) {
-        const int count = static_cast<int>(entries.size());
-        const float textureWidth = kSizeGui + static_cast<float>(count - 1) * kStepGui;
-        widgetWidth = vertical ? kSizeGui : textureWidth;
-        widgetHeight = vertical ? textureWidth : kSizeGui;
+        // Old slot-cell footprint: 20x22 cells, 20 px horizontal step, 22 px vertical step.
+        widgetWidth = vertical ? kStepGui : kStepGui * static_cast<float>(entryCount);
+        widgetHeight = vertical ? kVerticalStepGui * static_cast<float>(entryCount) : kSizeGui;
 
         float sideMultiplier = 1.0f;
         float sideOffsetMultiplier = 0.0f;
@@ -1552,26 +1524,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
                 break;
         }
 
-        float effY = widgetY;
-        float effHeight = widgetHeight;
-        if (!vertical) {
-            float extra = 0.0f;
-            if (config.warningShown) {
-                extra += kWarningSizeGui + 2.0f + std::floor(static_cast<float>(std::max(0, config.warningBobIntensity)) / 2.0f);
-            }
-            if (config.durabilityDisplay != DurabilityDisplay::Bar) extra += kTextLineHeightGui;
-            effHeight += extra;
-            if (!anchorTop) effY -= extra;
-        }
-        effectiveBottom = effY + effHeight;
     }
-
-    float pushShift = 0.0f;
-    if (widgetVisible && config.pushStatusEffectIcons && config.anchor == Anchor::Top && config.side == Side::Right) {
-        pushShift = effectiveBottom;
-    }
-    frame.effectsPushShift = pushShift;
-    m_effectsPushShiftGui.store(pushShift, std::memory_order_release);
 
     const float ox = full.x0;
     const float oy = full.y0;
@@ -1592,49 +1545,54 @@ void ArmorHudModule::renderNative(void* context, void* client) {
         int width;
         Rgb color;
     };
-    struct WarningDraw {
-        float xGui;
-        float yGui;
+    std::array<ItemDraw, 4> itemDraws{};
+    int itemDrawCount = 0;
+    std::array<BarDraw, 4> barDraws{};
+    int barDrawCount = 0;
+    frame.texts.reserve(24);
+    frame.warningsNative = !warningImageRegistered.load(std::memory_order_acquire);
+    auto addWarning = [&](float xGui, float yGui) {
+        if (frame.warningCount < static_cast<int>(frame.warnings.size())) {
+            frame.warnings[static_cast<std::size_t>(frame.warningCount++)] = {xGui, yGui};
+        }
     };
-    std::vector<ItemDraw> itemDraws;
-    std::vector<BarDraw> barDraws;
-    std::vector<WarningDraw> warningDraws;
-    itemDraws.reserve(entries.size());
 
-    // Draw the panel and empty-slot icons first (behind items).
-    bool drewBackgroundRects = false;
+    // Draw the old-style slot background and empty-slot icons first (behind items).
+    bool drewBackgroundFill = false;
+    bool drewBackgroundImages = false;
     if (widgetVisible) {
-        if (config.style != Style::None) {
+        if (config.style == Style::Hotbar) {
+            if (!drawHotbarTiles(context, ox, oy, widgetX, widgetY, entryCount, vertical)) {
+                drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight, 0, vertical, entryCount);
+                drewBackgroundFill = true;
+            }
+        } else if (config.style == Style::RoundedCorners || config.style == Style::Rounded) {
             drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight,
-                      static_cast<int>(config.style), vertical, static_cast<int>(entries.size()));
-            drewBackgroundRects = true;
+                      config.style == Style::RoundedCorners ? 1 : 2, vertical, entryCount);
+            drewBackgroundFill = true;
         }
         const bool drawEmptySlots = config.iconsShown &&
             (config.widgetShown == WidgetShown::Always || config.widgetShown == WidgetShown::IfAnyPresent);
-        for (std::size_t i = 0; i < entries.size(); ++i) {
-            const ArmorInfo& entry = entries[i];
-            const float slotX = widgetX + (vertical ? 0.0f : kStepGui * static_cast<float>(i));
-            const float slotY = widgetY + (vertical ? kStepGui * static_cast<float>(i) : 0.0f);
-            if (drawEmptySlots && !entry.hasItem) {
-                drawEmptyArmorIcon(context, ox + slotX + kItemInsetGui, oy + slotY + kItemInsetGui, entry.piece);
-                drewBackgroundRects = true;
-            }
+        if (drawEmptySlots) {
+            drewBackgroundImages = drawEmptyArmorIcons(context, ox, oy, widgetX, widgetY, entries, entryCount, vertical);
         }
     }
-    if (drewBackgroundRects) flushImages(context);
+    if (drewBackgroundFill || drewBackgroundImages) flushImages(context);
 
-    // Plan / draw armor slot contents and build overlay text specs.
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-        const ArmorInfo& entry = entries[i];
-        const float slotX = widgetX + (vertical ? 0.0f : kStepGui * static_cast<float>(i));
-        const float slotY = widgetY + (vertical ? kStepGui * static_cast<float>(i) : 0.0f);
-        const float itemX = slotX + kItemInsetGui;
-        const float itemY = slotY + kItemInsetGui;
+    // Plan armor slot contents and build overlay text / warning specs.
+    for (int i = 0; i < entryCount; ++i) {
+        const ArmorInfo& entry = entries[static_cast<std::size_t>(i)];
+        const float fi = static_cast<float>(i);
+        const float slotX = widgetX + (vertical ? 0.0f : kStepGui * fi);
+        const float slotY = widgetY + (vertical ? kVerticalStepGui * fi : 0.0f);
+        const float itemX = slotX + kItemInsetXGui;
+        const float itemY = slotY + kItemInsetYGui;
 
         if (entry.hasItem) {
-            if (itemRendererRenderGuiItemNew && itemStackBaseGetRawNameId) {
-                itemDraws.push_back({entry.stack, entry.item, itemX, itemY,
-                                     getItemAnimationFrame(entry.item, localPlayer, entry.stack)});
+            if (itemRendererRenderGuiItemNew && itemStackBaseGetRawNameId &&
+                itemDrawCount < static_cast<int>(itemDraws.size())) {
+                itemDraws[static_cast<std::size_t>(itemDrawCount++)] = {entry.stack, entry.item, itemX, itemY,
+                                     getItemAnimationFrame(entry.item, localPlayer, entry.stack)};
             }
             if (entry.count > 1) {
                 TextSpec countText;
@@ -1645,10 +1603,11 @@ void ArmorHudModule::renderNative(void* context, void* client) {
                 countText.color = 0xFFFFFFFFu;
                 frame.texts.push_back(std::move(countText));
             }
-            if (entry.maxDamage > 0 && entry.damage > 0) {
-                barDraws.push_back({itemX + 2.0f, itemY + 13.0f,
+            if (entry.maxDamage > 0 && entry.damage > 0 &&
+                barDrawCount < static_cast<int>(barDraws.size())) {
+                barDraws[static_cast<std::size_t>(barDrawCount++)] = {itemX + 2.0f, itemY + 13.0f,
                                     barWidthPixels(entry.damage, entry.maxDamage),
-                                    barColorRgb(entry.damage, entry.maxDamage)});
+                                    barColorRgb(entry.damage, entry.maxDamage)};
             }
         }
 
@@ -1657,7 +1616,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
         if (anchorTop && !vertical) {
             y += kSizeGui;
         } else if (extrasSide == Side::Right && vertical) {
-            x += kSizeGui;
+            x += kStepGui;
         }
 
         if (config.durabilityDisplay != DurabilityDisplay::Bar && entry.hasItem && entry.maxDamage > 0) {
@@ -1668,7 +1627,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
                 if (!dura.empty()) {
                     TextSpec spec;
                     spec.text = dura;
-                    spec.xGui = x + kSizeGui * 0.5f;
+                    spec.xGui = x + kStepGui * 0.5f;
                     spec.yTopGui = y;
                     spec.align = -2;
                     spec.color = color;
@@ -1697,12 +1656,12 @@ void ArmorHudModule::renderNative(void* context, void* client) {
             if (intensity != 0) y += static_cast<float>(randomBobOffset(intensity));
             if (!vertical) {
                 if (!anchorTop) y -= kWarningSizeGui + 2.0f;
-                const float warnX = x + (kSizeGui - kWarningSizeGui) * 0.5f;
-                warningDraws.push_back({warnX, y + 1.0f});
+                const float warnX = x + (kStepGui - kWarningSizeGui) * 0.5f;
+                addWarning(warnX, y + 1.0f);
             } else {
                 if (extrasSide == Side::Left) x -= kWarningSizeGui + 2.0f;
                 const float warnY = y + (kSizeGui - kWarningSizeGui) * 0.5f;
-                warningDraws.push_back({x + 1.0f, warnY});
+                addWarning(x + 1.0f, warnY);
             }
         }
     }
@@ -1729,7 +1688,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
             if (intensity != 0) offY += static_cast<float>(randomBobOffset(intensity));
             offY -= kWarningSizeGui + 2.0f;
             const float warnX = offX + (kSizeGui - kWarningSizeGui) * 0.5f;
-            warningDraws.push_back({warnX, offY + 1.0f});
+            addWarning(warnX, offY + 1.0f);
         }
     }
 
@@ -1761,7 +1720,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
 
     // Draw item icons (with leather/firework opacity pass and enchant glint pass).
     alignas(16) std::byte baseActorRenderContext[offsets::ShulkerPreview::BaseActorRenderContextStorageSize]{};
-    if (!itemDraws.empty() && screenContext && itemStackBaseGetRawNameId) {
+    if (itemDrawCount > 0 && screenContext && itemStackBaseGetRawNameId) {
         void* game = getMinecraftGame(client);
         void* itemRenderer = nullptr;
         if (game) {
@@ -1771,7 +1730,8 @@ void ArmorHudModule::renderNative(void* context, void* client) {
         if (itemRenderer) {
             bool renderedTexturePass = false;
             setHudOpacity(context, 90.0f);
-            for (const auto& draw : itemDraws) {
+            for (int i = 0; i < itemDrawCount; ++i) {
+                const ItemDraw& draw = itemDraws[static_cast<std::size_t>(i)];
                 if (!needsTextureOpacityPass(draw.stack)) continue;
                 itemRendererRenderGuiItemNew(
                     itemRenderer, baseActorRenderContext, draw.stack, draw.animationFrame,
@@ -1782,7 +1742,8 @@ void ArmorHudModule::renderNative(void* context, void* client) {
             setHudOpacity(context, 1.0f);
 
             bool renderedAny = false;
-            for (const auto& draw : itemDraws) {
+            for (int i = 0; i < itemDrawCount; ++i) {
+                const ItemDraw& draw = itemDraws[static_cast<std::size_t>(i)];
                 itemRendererRenderGuiItemNew(
                     itemRenderer, baseActorRenderContext, draw.stack, draw.animationFrame,
                     0, 0, ox + draw.xGui, oy + draw.yGui, 1.0f, 1.0f, 1.0f);
@@ -1799,7 +1760,8 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     }
 
     // Vanilla-style durability bars (13x2 black track at item +2,+13; colored 13x1 fill).
-    for (const auto& bar : barDraws) {
+    for (int i = 0; i < barDrawCount; ++i) {
+        const BarDraw& bar = barDraws[static_cast<std::size_t>(i)];
         const float bx = ox + bar.xGui;
         const float by = oy + bar.yGui;
         fillRectangle(context, {bx, bx + 13.0f, by, by + 2.0f}, {0.0f, 0.0f, 0.0f, 1.0f});
@@ -1809,11 +1771,16 @@ void ArmorHudModule::renderNative(void* context, void* client) {
         }
     }
 
-    // Warning icons on top of everything native.
-    for (const auto& warning : warningDraws) {
-        drawWarningIcon(context, ox + warning.xGui, oy + warning.yGui);
+    // Warning icons: overlay image when available, otherwise native fallback.
+    bool drewNativeWarnings = false;
+    if (frame.warningsNative) {
+        for (int i = 0; i < frame.warningCount; ++i) {
+            const WarningSpec& warning = frame.warnings[static_cast<std::size_t>(i)];
+            drawWarningIcon(context, ox + warning.xGui, oy + warning.yGui);
+            drewNativeWarnings = true;
+        }
     }
-    if (!barDraws.empty() || !warningDraws.empty()) flushImages(context);
+    if (barDrawCount > 0 || drewNativeWarnings) flushImages(context);
 
     {
         std::lock_guard lock(m_frameMutex);
@@ -1859,6 +1826,7 @@ void ArmorHudModule::maybePlayWarningSound(const Config& config, const FrameStat
 void ArmorHudModule::onFrame() {
     if (!enabled) return;
     ensureMinecraftFont();
+    ensureWarningImage();
 
     if (!armor_durability_status::launcher::isHudScreenOpen()) {
         pl::modmenu::submitDrawCommands(moduleId, std::span<const pl::modmenu::DrawCommand>{});
@@ -1883,7 +1851,7 @@ void ArmorHudModule::onFrame() {
     const float fontSize = kTextSizeGui * scale;
     const bool fontReady = minecraftFontRegistered.load(std::memory_order_acquire);
     std::vector<pl::modmenu::DrawCommand> commands;
-    commands.reserve(frame.texts.size());
+    commands.reserve(frame.texts.size() + static_cast<std::size_t>(frame.warningCount));
     for (const auto& spec : frame.texts) {
         if (spec.text.empty()) continue;
         pl::modmenu::DrawCommand command;
@@ -1896,6 +1864,20 @@ void ArmorHudModule::onFrame() {
         command.color = spec.color;
         if (fontReady) command.fontId = kMinecraftFontId;
         commands.push_back(std::move(command));
+    }
+    if (!frame.warningsNative && frame.warningCount > 0) {
+        const float warningPx = std::round(kWarningSizeGui * scale);
+        for (int i = 0; i < frame.warningCount; ++i) {
+            const WarningSpec& warning = frame.warnings[static_cast<std::size_t>(i)];
+            pl::modmenu::DrawCommand command;
+            command.type = pl::modmenu::DrawCommandType::Image;
+            command.imageId = kWarningImageId;
+            command.x = std::round((frame.originX + warning.xGui) * scale);
+            command.y = std::round((frame.originY + warning.yGui) * scale);
+            command.w = warningPx;
+            command.h = warningPx;
+            commands.push_back(std::move(command));
+        }
     }
     pl::modmenu::submitDrawCommands(moduleId, commands);
 }

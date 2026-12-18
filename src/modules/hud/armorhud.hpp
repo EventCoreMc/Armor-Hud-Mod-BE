@@ -11,7 +11,8 @@
 
 // uku3lig Armor Hud parity module for Bedrock.
 // Single module: armor widget (4 armor pieces) plus main-hand / off-hand durability.
-// All custom art (panel styles, empty-slot icons, warning icon, bars) is drawn in code.
+// No resource pack: Hotbar slots and empty icons use the game's built-in UI textures;
+// rounded panel styles and the warning image are made in code.
 class ArmorHudModule : public Module {
 public:
     enum class Style { Hotbar = 0, RoundedCorners = 1, Rounded = 2, None = 3 };
@@ -34,7 +35,6 @@ public:
     void saveConfig(nlohmann::json& j) override;
 
     void renderNative(void* context, void* client);
-    float effectsPushShiftGui() const;
 
 private:
     struct Config {
@@ -49,9 +49,6 @@ private:
         Anchor anchor = Anchor::Hotbar;
         Side side = Side::Left;
         Orientation orientation = Orientation::Horizontal;
-        bool pushBossbars = true;
-        bool pushStatusEffectIcons = true;
-        bool pushSubtitles = true;
         int offsetX = 0;
         int offsetY = 0;
         bool playBreakSound = true;
@@ -76,15 +73,22 @@ private:
         std::uintptr_t item = 0;
     };
 
+    struct WarningSpec {
+        float xGui = 0.0f;
+        float yGui = 0.0f;
+    };
+
     struct FrameState {
         bool valid = false;
         bool hasPlayer = false;
+        bool warningsNative = false;
         float originX = 0.0f;
         float originY = 0.0f;
         float scale = 0.0f;
         std::vector<TextSpec> texts;
+        std::array<WarningSpec, 6> warnings{};
+        int warningCount = 0;
         std::array<SoundSlot, 6> soundSlots{};
-        float effectsPushShift = 0.0f;
     };
 
     Config snapshotConfig() const;
@@ -96,7 +100,6 @@ private:
     std::mutex m_frameMutex;
     FrameState m_frame;
 
-    std::atomic<float> m_effectsPushShiftGui{0.0f};
     std::array<SoundSlot, 6> m_lastSoundSlots{};
     std::atomic<std::int64_t> m_lastSoundPollMs{0};
 };

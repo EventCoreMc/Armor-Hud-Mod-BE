@@ -7,7 +7,7 @@ A native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, ta
 - Vanilla durability bars on armor pieces, plus Bar / Numeric / Percentage durability display.
 - Off-hand durability text and low-durability warning; optional main-hand durability text with an outline above the selected hotbar slot.
 - Warning icon with configurable bobbing, configurable durability thresholds and a code-generated breaking sound.
-- Fully code-drawn art: panel backgrounds (Hotbar, Rounded Corners, Rounded, None), empty armor-slot icons, the 8x8 warning icon and durability bars are all drawn from C++ pixel data with `fillRectangle`. No resource pack, no texture atlas and no external texture files are used.
+- No resource pack and no external texture files. The **Hotbar** style and empty armor-slot icons use the game's own built-in UI textures through the old fast native image method. **Rounded Corners** and **Rounded** panels are drawn in code with a small set of rectangles. The 8x8 warning icon is generated from C++ pixel data and registered once as an overlay image, so it does not slow the HUD down.
 - Handles existing config files from the old split `Armor` / `Hands` modules automatically.
 
 ## Options (defaults match uku3lig/armor-hud)
@@ -34,9 +34,6 @@ A native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, ta
 | Anchor | Hotbar | Top Center, Top, Vertical Center, Bottom, Hotbar |
 | Side | Left | Left, Right |
 | Orientation | Horizontal | Horizontal, Vertical |
-| Push Bossbars | On | On / Off |
-| Push Effect Icons | On | On / Off |
-| Push Subtitles | On | On / Off |
 | X Offset | 0 | -1000..1000 |
 | Y Offset | 0 | -1000..1000 |
 
@@ -52,8 +49,8 @@ A native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, ta
 
 ## Bedrock notes
 
+- Slots use the old layout method: 20 x 22 GUI-unit cells, item icons 16 x 16 at inset (2, 3), 20 px horizontal step and 22 px vertical step. Hotbar-style slots are drawn per cell with Bedrock's built-in hotbar textures.
 - The widget is anchored to Bedrock's touch hotbar geometry (9 slots + `...` button, 203 x 22 GUI units) while preserving uku's spacing and offsets relative to the hotbar.
-- Bedrock does not expose the same UI hooks as Java for `Push Bossbars` and `Push Subtitles`; those two options are saved, but currently have no effect on Bedrock. `Push Effect Icons` is implemented as a best-effort shift of the status effect icon control when anchored Top / Right and needs on-device confirmation.
 - Main-arm layout assumes right-handed (Bedrock default).
 - Spectator / HUD-hidden checks are not available through the Bedrock APIs used here; the HUD is shown only on the HUD screen, not in the inventory, pause menu or chat.
 - The breaking sound is generated in code and played through OpenSL ES. It does not use the Java mod's OGG file.
