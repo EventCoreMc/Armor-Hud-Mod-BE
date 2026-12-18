@@ -8,7 +8,7 @@
   "info": {
     "name": "Armor Durability Status",
     "author": "EventCoreMc",
-    "description": "A lightweight and optimised native mod that displays the armor and hands' durability in the hud",
+    "description": "uku-style Armor HUD for Minecraft Bedrock: armor widget, hand durability, low-durability warnings and fully code-drawn art (no resource pack).",
     "homepage_url": "https://github.com/theohnepixel1-blip/BedrockTools",
     "icon": "assets/bedrocktools.png",
     "tags": [

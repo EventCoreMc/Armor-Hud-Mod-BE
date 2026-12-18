@@ -7,119 +7,96 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <vector>
 
-// One class, two menu modules: "Armor" (helmet, chestplate, leggings, boots)
-// and "Hands" (offhand, main hand). Both share the same options and rendering.
+// uku3lig Armor Hud parity module for Bedrock.
+// Single module: armor widget (4 armor pieces) plus main-hand / off-hand durability.
+// All custom art (panel styles, empty-slot icons, warning icon, bars) is drawn in code.
 class ArmorHudModule : public Module {
 public:
-    enum class Group { Armor, Hands };
+    enum class Style { Hotbar = 0, RoundedCorners = 1, Rounded = 2, None = 3 };
+    enum class WidgetShown { Always = 0, IfAnyPresent = 1, NotEmpty = 2, DamagedPieces = 3 };
+    enum class OffhandSlotBehavior { AlwaysIgnore = 0, Adhere = 1, AlwaysLeaveSpace = 2 };
+    enum class DurabilityDisplay { Bar = 0, Numeric = 1, Percentage = 2 };
+    enum class Anchor { TopCenter = 0, Top = 1, VertCenter = 2, Bottom = 3, Hotbar = 4 };
+    enum class Side { Left = 0, Right = 1 };
+    enum class Orientation { Horizontal = 0, Vertical = 1 };
 
-    explicit ArmorHudModule(Group group = Group::Armor);
+    ArmorHudModule();
     ~ArmorHudModule() override;
 
     void onInit() override;
     void onDisable() override;
     void onFrame() override;
     void onMenuRegistered() override;
+    bool onMenuConfigChanged(std::string_view key, std::string_view value) override;
     void loadConfig(const nlohmann::json& j) override;
     void saveConfig(nlohmann::json& j) override;
 
     void renderNative(void* context, void* client);
+    float effectsPushShiftGui() const;
 
 private:
-    struct SlotConfig {
-        bool enabled;
-        bool durability;
-        float x;
-        float y;
-        float size;
+    struct Config {
+        Style style = Style::Hotbar;
+        WidgetShown widgetShown = WidgetShown::NotEmpty;
+        OffhandSlotBehavior offhandSlotBehavior = OffhandSlotBehavior::Adhere;
+        DurabilityDisplay durabilityDisplay = DurabilityDisplay::Bar;
+        bool reversed = false;
+        bool iconsShown = true;
+        bool offHandDurability = true;
+        bool mainHandDurability = false;
+        Anchor anchor = Anchor::Hotbar;
+        Side side = Side::Left;
+        Orientation orientation = Orientation::Horizontal;
+        bool pushBossbars = true;
+        bool pushStatusEffectIcons = true;
+        bool pushSubtitles = true;
+        int offsetX = 0;
+        int offsetY = 0;
+        bool playBreakSound = true;
+        bool warningShown = true;
+        int warningBobIntensity = 3;
+        int minDurabilityValue = 20;
+        double minDurabilityPercentage = 0.1;
     };
 
-    struct SlotRuntime {
-        std::atomic_bool hasItem{false};
-        std::atomic_int damage{0};
-        std::atomic_int maxDamage{0};
-        std::atomic_int count{0};
+    struct TextSpec {
+        std::string text;
+        float xGui = 0.0f;
+        float yTopGui = 0.0f;
+        int align = 0; // 0 left, -1 right, -2 center
+        std::uint32_t color = 0xFFFFFFFFu;
     };
 
-    struct ConfigSnapshot {
-        std::array<SlotConfig, 6> slots;
-        bool hotbarBackground;
-        bool showDamage;
-        bool showRemaining;
-        bool showMaxDurability;
-        bool showPercentage;
-        float durabilityTextSize;
-        int durabilityTextPosition;
-        float durabilityTextGap;
-        std::uint32_t textColor;
-        float gridSize;
-        float gridGap;
-        float snapThreshold;
-        std::uint32_t snapFlags;
-        float groupX;
-        float groupY;
-        int orientation;
-        float spacing;
-        bool reversed;
-        bool collapseEmpty;
-        float uniformSize;
-        int alignHotbar; // 0 = off, 1 = left of hotbar, 2 = right of hotbar
-        bool hands;      // true for the Hands module
-        bool durabilityText;        // Durability Text: Off / On
-        bool coloredDurabilityText; // colour the number green -> red
+    struct SoundSlot {
+        bool hasItem = false;
+        int damage = 0;
+        int maxDamage = 0;
+        std::uintptr_t item = 0;
     };
 
-    static void applyGroupLayout(ConfigSnapshot& config, const std::array<bool, 6>& hasItem);
-    ConfigSnapshot snapshotConfig() const;
-    void clearRuntime();
-    void submitEditorElements(const ConfigSnapshot& config, const std::array<bool, 6>& hasItem);
+    struct FrameState {
+        bool valid = false;
+        bool hasPlayer = false;
+        float originX = 0.0f;
+        float originY = 0.0f;
+        float scale = 0.0f;
+        std::vector<TextSpec> texts;
+        std::array<SoundSlot, 6> soundSlots{};
+        float effectsPushShift = 0.0f;
+    };
 
-    Group m_group;
+    Config snapshotConfig() const;
+    void maybePlayWarningSound(const Config& config, const FrameState& frame);
+
     mutable std::mutex m_configMutex;
-    std::array<SlotRuntime, 6> m_runtime;
+    Config m_config;
 
-    // Armor: slot positions only (armor pieces are always shown while the module is on).
-    // Hands: m_offhandDurability / m_mainhandDurability control whether each hand slot is shown.
-    // Durability *text* is controlled globally by m_durabilityText for both modules.
-    // The group origin is the first slot of the group (helmet for Armor, offhand for Hands).
-    bool m_helmetDurability = true; // unused for visibility (kept for config compatibility)
-    float hudHelmetPosX = 24.0f;
-    float hudHelmetPosY = 80.0f;
+    std::mutex m_frameMutex;
+    FrameState m_frame;
 
-    bool m_chestplateDurability = true;
-    float hudChestplatePosX = 24.0f;
-    float hudChestplatePosY = 152.0f;
-
-    bool m_leggingsDurability = true;
-    float hudLeggingsPosX = 24.0f;
-    float hudLeggingsPosY = 224.0f;
-
-    bool m_bootsDurability = true;
-    float hudBootsPosX = 24.0f;
-    float hudBootsPosY = 296.0f;
-
-    bool m_offhandDurability = true; // Hands: show Offhand slot
-    float hudOffhandPosX = 24.0f;
-    float hudOffhandPosY = 368.0f;
-
-    bool m_mainhandDurability = true; // Hands: show Main Hand slot
-    float hudMainhandPosX = 24.0f;
-    float hudMainhandPosY = 440.0f;
-
-    int m_orientation = 0;
-    float m_spacing = 0.0f;
-    bool m_reversed = false;
-    bool m_collapseEmpty = false;
-    int m_alignHotbar = 2;
-    int m_durabilityText = 1;
-    bool m_coloredDurabilityText = false;
-    bool m_hotbarBackground = true;
-
-    float m_gridSize = 16.0f;
-    float m_gridGap = 4.0f;
-    float m_snapThreshold = 12.0f;
-    bool m_snapToGrid = true;
-    bool m_snapToElements = true;
-    bool m_snapToScreenCenter = true;
+    std::atomic<float> m_effectsPushShiftGui{0.0f};
+    std::array<SoundSlot, 6> m_lastSoundSlots{};
+    std::atomic<std::int64_t> m_lastSoundPollMs{0};
 };

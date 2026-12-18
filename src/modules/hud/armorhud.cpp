@@ -1,13 +1,5 @@
 #include "armorhud.hpp"
-#include "embedded/DurabilityBarAtlas.hpp"
-
-namespace {
-// Keep embedded atlas linked into the .so (source: assets/durability_bar_atlas.png)
-[[maybe_unused]] const std::uint8_t* const kEmbeddedAtlas =
-    armor_durability_status::embedded::DurabilityBarAtlasPng;
-[[maybe_unused]] const std::size_t kEmbeddedAtlasSize =
-    armor_durability_status::embedded::DurabilityBarAtlasSize;
-}
+#include "UkuHudSound.hpp"
 
 #include "core/GameHooks.hpp"
 #include "core/UiRenderPass.hpp"
@@ -25,13 +17,18 @@ namespace {
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <iomanip>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -39,84 +36,58 @@ namespace {
 
 namespace {
 
-constexpr std::size_t SlotCount = 6;
-constexpr std::size_t FillingContainerItemsOffset = armor_durability_status::sdk::offsets::Inventory::FillingContainerItems;
-constexpr std::size_t ItemStackSize = armor_durability_status::sdk::offsets::Inventory::ItemStackSize;
-constexpr std::size_t MaxContainerSlots = 64;
-constexpr float VanillaItemSize = 16.0f;
-constexpr float HotbarCellWidth = 20.0f;
-constexpr float HotbarCellHeight = 22.0f;
-constexpr float HotbarItemInsetX = 2.0f;
-constexpr float HotbarItemInsetY = 3.0f;
-constexpr const char* HotbarTexturePath = "textures/ui/hotbar_1";
-constexpr std::array<const char*, 4> HotbarPiecePaths{
-    "textures/ui/hotbar_0",
-    "textures/ui/hotbar_1",
-    "textures/ui/hotbar_2",
-    "textures/ui/hotbar_3"
-};
-constexpr const char* HotbarStartCapPath = "textures/ui/hotbar_start_cap";
-constexpr const char* HotbarEndCapPath = "textures/ui/hotbar_end_cap";
-constexpr const char* MinecraftLibrary = "libminecraftpe.so";
+// ---------------------------------------------------------------------------
+// Layout constants (GUI units, same values as uku's Armor Hud)
+// ---------------------------------------------------------------------------
+constexpr float kStepGui = 20.0f;
+constexpr float kSizeGui = 22.0f;
+constexpr float kOffhandOffsetGui = 29.0f;
+constexpr float kAttackIndicatorOffsetGui = 23.0f;
+constexpr float kWarningSizeGui = 8.0f;
+constexpr float kItemInsetGui = 3.0f;
+constexpr float kVanillaItemSize = 16.0f;
+constexpr float kTextLineHeightGui = 9.0f;
+constexpr float kTextSizeGui = 8.0f;
+constexpr float kTextInkHeightGui = 7.0f;
+// With minecraft.ttf in the overlay the digits' bottom sits ~0.636 em above the y we pass in.
+constexpr float kFontBaselineShiftEm = 14.0f / 22.0f;
+constexpr float kTextTopToBaselineGui = kTextInkHeightGui + kFontBaselineShiftEm * kTextSizeGui;
+constexpr float kStackCountRightGui = 18.0f;
+constexpr float kStackCountBottomGui = 15.67f;
 
-// Vanilla hotbar tiles are ~73% opaque (hotbar_*.png alpha 186/255); the end caps use 0.65
-// in hud_screen.json. Flush the mod tiles with these values so the slot backgrounds are
-// see-through like the vanilla hotbar slots.
-constexpr float HotbarSlotAlpha = 186.0f / 255.0f;
-constexpr float HotbarCapAlpha = 0.65f;
+// Bedrock touch hotbar geometry measured on device (9 slots + "..." button).
+constexpr float kHotbarWidthGui = 203.0f;
+constexpr float kHotbarHeightGui = 22.0f;
+constexpr float kHotbarBottomMarginGui = 1.33f;
+constexpr float kHotbarGapGui = 7.0f; // gap between hotbar edge and HUD/offhand slot
+// HOTBAR_OFFSET in uku is half of the Java hotbar (91) + 7; adapt to Bedrock's hotbar width.
+constexpr float kHotbarOffsetGui = kHotbarWidthGui * 0.5f + kHotbarGapGui;
 
-// Fixed values, in GUI units: multiplied by the current GUI scale so everything follows it.
-// (At GUI scale 3 these equal the old 48 px item, 22 px text, 6 px text gap and 20 px side gap.)
-constexpr float SlotSizeGui = 16.0f;
-constexpr float DurabilityTextSizeGui = 22.0f / 3.0f;
-constexpr float DurabilityTextGapGui = 2.0f;
-constexpr float AnchorSideGapGui = 20.0f / 3.0f;
-constexpr float DefaultGuiScale = 3.0f;
-// Vanilla stack count (measured from the game's own hotbar at GUI scale 3):
-// 8 unit font (digits 7 units tall), right edge of the digits 17 units from the item's left edge
-// (+1 unit of letter spacing in the text box), digit bottom 15.67 units below the item's top edge.
-constexpr float StackCountSizeGui = 8.0f;
-constexpr float StackCountRightGui = 18.0f;
-constexpr float StackCountBottomGui = 15.67f;
-// With minecraft.ttf in the overlay the digits' bottom sits about 0.64 em above the y we pass in
-// (measured: 14 px at 22 px text), so the y is pushed down by that much to land the digits where we want.
-constexpr float MinecraftFontBaselineShiftEm = 14.0f / 22.0f;
+constexpr std::size_t kArmorSlotCount = 4;
+constexpr std::size_t kSoundSlotCount = 6;
+constexpr std::size_t kFillingContainerItemsOffset = armor_durability_status::sdk::offsets::Inventory::FillingContainerItems;
+constexpr std::size_t kItemStackSize = armor_durability_status::sdk::offsets::Inventory::ItemStackSize;
+constexpr std::size_t kMaxContainerSlots = 64;
+constexpr const char* kMinecraftLibrary = "libminecraftpe.so";
 
-// Empty armor slot icons: 4 frames (helmet, chestplate, leggings, boots) in a 64x16 strip
-constexpr const char* ArmorSlotOverlayPath = "textures/ui/armors_slot_overlay";
-constexpr std::size_t ArmorSlotOverlayFrames = 4;
-
-// Durability colors, index = filled pixels of the bar (0..13); same colors as durability_bar_atlas.png
-constexpr std::uint8_t BarColorR[14] = {0, 255, 255, 255, 255, 255, 255, 255, 207, 175, 127, 95, 47, 15};
-constexpr std::uint8_t BarColorG[14] = {0, 31, 63, 111, 143, 191, 223, 255, 255, 255, 255, 255, 255, 255};
-
-// "Align With Hotbar": the armor HUD sits on the same row as the hotbar, to its left or right.
-// Hotbar size is in GUI units (multiplied by the current GUI scale). Tweak if your hotbar differs.
-// Measured on a phone screenshot: touch hotbar = 9 slots + "..." button, 203 units wide, 4 px above the bottom at scale 3.
-constexpr float AnchorHotbarWidth = 203.0f;
-constexpr float AnchorHotbarBottomMargin = 1.33f;  // gap between hotbar bottom and screen bottom
-std::atomic<float> hudGuiScale{0.0f};              // surface px per GUI unit, set every frame in renderNative
-
-float currentGuiScale() {
-    const float scale = hudGuiScale.load(std::memory_order_acquire);
-    return scale > 0.0f ? scale : DefaultGuiScale;
-}
-
-// Minecraft font for the durability text (resources/minecraft.ttf, embedded at build time by xmake's bin2c rule).
+// Minecraft font for overlay text (resources/minecraft.ttf, embedded at build time by bin2c).
 const unsigned char kMinecraftFont[] = {
 #include "minecraft.ttf.h"
 };
-constexpr const char* MinecraftFontId = "armor_durability_status.minecraft";
+constexpr const char* kMinecraftFontId = "armor_durability_status.minecraft";
 std::atomic_bool minecraftFontRegistered{false};
 
 void ensureMinecraftFont() {
     if (minecraftFontRegistered.load(std::memory_order_acquire)) return;
-    if (pl::modmenu::registerFont(MinecraftFontId,
+    if (pl::modmenu::registerFont(kMinecraftFontId,
             std::span<const unsigned char>(kMinecraftFont, sizeof(kMinecraftFont)))) {
         minecraftFontRegistered.store(true, std::memory_order_release);
     }
 }
 
+// ---------------------------------------------------------------------------
+// Small math / colour helpers
+// ---------------------------------------------------------------------------
 struct RectangleArea {
     float x0;
     float x1;
@@ -136,9 +107,265 @@ struct Color {
     float a;
 };
 
-// Reset the UI shader colour to white while the HUD textures are drawn. This keeps the
-// texture's own alpha, so transparent pixels stay transparent instead of taking the tint
-// left over from the previous UI element.
+struct Rgb {
+    std::uint8_t r;
+    std::uint8_t g;
+    std::uint8_t b;
+};
+
+struct HotbarGeometry {
+    float left;
+    float right;
+    float top;
+    float bottom;
+};
+
+HotbarGeometry hotbarGeometry(float guiWidth, float guiHeight) {
+    const float left = (guiWidth - kHotbarWidthGui) * 0.5f;
+    const float bottom = guiHeight - kHotbarBottomMarginGui;
+    return {left, left + kHotbarWidthGui, bottom - kHotbarHeightGui, bottom};
+}
+
+Rgb hsvToRgb(float hue, float saturation, float value) {
+    const float h = std::clamp(hue, 0.0f, 1.0f) * 6.0f;
+    const int sector = static_cast<int>(h) % 6;
+    const float f = h - static_cast<float>(static_cast<int>(h));
+    const float g = value * (1.0f - saturation);
+    const float mid = value * (1.0f - f * saturation);
+    const float j = value * (1.0f - (1.0f - f) * saturation);
+    float r = value, gg = g, b = g;
+    switch (sector) {
+        case 0: r = value; gg = j; b = g; break;
+        case 1: r = mid; gg = value; b = g; break;
+        case 2: r = g; gg = value; b = j; break;
+        case 3: r = g; gg = mid; b = value; break;
+        case 4: r = j; gg = g; b = value; break;
+        default: r = value; gg = g; b = mid; break;
+    }
+    auto toByte = [](float c) {
+        return static_cast<std::uint8_t>(std::clamp(std::lround(c * 255.0f), 0L, 255L));
+    };
+    return {toByte(r), toByte(gg), toByte(b)};
+}
+
+// Same as vanilla ItemStack#getBarColor: hue = remainingFraction / 3, red -> yellow -> green.
+Rgb barColorRgb(int damage, int maxDamage) {
+    if (maxDamage <= 0) return {0, 255, 0};
+    const float remaining = std::clamp(static_cast<float>(maxDamage - damage) / static_cast<float>(maxDamage), 0.0f, 1.0f);
+    return hsvToRgb(remaining / 3.0f, 1.0f, 1.0f);
+}
+
+std::uint32_t argbOpaque(Rgb rgb) {
+    return 0xFF000000u | (static_cast<std::uint32_t>(rgb.r) << 16) |
+           (static_cast<std::uint32_t>(rgb.g) << 8) | static_cast<std::uint32_t>(rgb.b);
+}
+
+Color colorFromRgb(Rgb rgb, float alpha = 1.0f) {
+    return {rgb.r / 255.0f, rgb.g / 255.0f, rgb.b / 255.0f, alpha};
+}
+
+// Same as vanilla ItemStack#getBarWidth: round(13 - damage * 13 / maxDamage), clamped 0..13.
+int barWidthPixels(int damage, int maxDamage) {
+    if (maxDamage <= 0) return 0;
+    const float f = 13.0f - (static_cast<float>(damage) * 13.0f / static_cast<float>(maxDamage));
+    return std::clamp(static_cast<int>(std::lround(f)), 0, 13);
+}
+
+bool shouldShowWarning(bool hasItem, int damage, int maxDamage, double minPercentage, int minValue) {
+    if (!hasItem || maxDamage <= 0) return false;
+    const double percentage = 1.0 - (static_cast<double>(damage) / static_cast<double>(maxDamage));
+    return percentage <= minPercentage || (maxDamage - damage) <= minValue;
+}
+
+// display: 0 = Bar, 1 = Numeric, 2 = Percentage
+std::string durabilityText(int display, int damage, int maxDamage) {
+    if (display == 1) {
+        return std::to_string(maxDamage - damage);
+    }
+    if (display == 2) {
+        if (damage == 0) return {};
+        const double percentage = 1.0 - (static_cast<double>(damage) / static_cast<double>(maxDamage));
+        return std::to_string(static_cast<int>(std::floor(percentage * 100.0))) + "%";
+    }
+    return {};
+}
+
+int randomBobOffset(int intensity) {
+    if (intensity <= 0) return 0;
+    thread_local std::mt19937 rng{std::random_device{}()};
+    std::uniform_int_distribution<int> distribution(0, intensity - 1);
+    return distribution(rng) - (intensity + 1) / 2;
+}
+
+bool validRectangle(const RectangleArea& area) {
+    return std::isfinite(area.x0) && std::isfinite(area.x1) && std::isfinite(area.y0) && std::isfinite(area.y1) &&
+           area.x1 > area.x0 && area.y1 > area.y0;
+}
+
+// ---------------------------------------------------------------------------
+// String / token helpers
+// ---------------------------------------------------------------------------
+std::string_view trimView(std::string_view value) {
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t' || value.front() == '\r' || value.front() == '\n')) value.remove_prefix(1);
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t' || value.back() == '\r' || value.back() == '\n')) value.remove_suffix(1);
+    return value;
+}
+
+bool parseBoolString(std::string_view value, bool& out) {
+    value = trimView(value);
+    if (value == "true" || value == "1" || value == "True" || value == "TRUE") { out = true; return true; }
+    if (value == "false" || value == "0" || value == "False" || value == "FALSE") { out = false; return true; }
+    return false;
+}
+
+bool parseIntString(std::string_view value, int& out) {
+    value = trimView(value);
+    if (value.empty()) return false;
+    std::string copy(value);
+    char* end = nullptr;
+    const long parsed = std::strtol(copy.c_str(), &end, 10);
+    if (end == copy.c_str()) return false;
+    while (*end == ' ' || *end == '\t') ++end;
+    if (*end != '\0') return false;
+    if (parsed < -1000000L || parsed > 1000000L) return false;
+    out = static_cast<int>(parsed);
+    return true;
+}
+
+bool parseDoubleString(std::string_view value, double& out) {
+    value = trimView(value);
+    if (value.empty()) return false;
+    std::string copy(value);
+    char* end = nullptr;
+    const double parsed = std::strtod(copy.c_str(), &end);
+    if (end == copy.c_str() || !std::isfinite(parsed)) return false;
+    while (*end == ' ' || *end == '\t') ++end;
+    if (*end != '\0') return false;
+    out = parsed;
+    return true;
+}
+
+std::string formatDoubleValue(double value) {
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(4) << value;
+    std::string text = out.str();
+    while (!text.empty() && text.back() == '0') text.pop_back();
+    if (!text.empty() && text.back() == '.') text.pop_back();
+    if (text.empty()) text = "0";
+    return text;
+}
+
+ArmorHudModule::Style parseStyleValue(std::string_view value, ArmorHudModule::Style fallback) {
+    value = trimView(value);
+    if (value == "hotbar") return ArmorHudModule::Style::Hotbar;
+    if (value == "rounded_corners") return ArmorHudModule::Style::RoundedCorners;
+    if (value == "rounded") return ArmorHudModule::Style::Rounded;
+    if (value == "none") return ArmorHudModule::Style::None;
+    return fallback;
+}
+const char* styleToken(ArmorHudModule::Style value) {
+    switch (value) {
+        case ArmorHudModule::Style::Hotbar: return "hotbar";
+        case ArmorHudModule::Style::RoundedCorners: return "rounded_corners";
+        case ArmorHudModule::Style::Rounded: return "rounded";
+        case ArmorHudModule::Style::None: return "none";
+    }
+    return "hotbar";
+}
+
+ArmorHudModule::WidgetShown parseWidgetShownValue(std::string_view value, ArmorHudModule::WidgetShown fallback) {
+    value = trimView(value);
+    if (value == "always") return ArmorHudModule::WidgetShown::Always;
+    if (value == "if_any_present") return ArmorHudModule::WidgetShown::IfAnyPresent;
+    if (value == "not_empty") return ArmorHudModule::WidgetShown::NotEmpty;
+    if (value == "damaged_pieces") return ArmorHudModule::WidgetShown::DamagedPieces;
+    return fallback;
+}
+const char* widgetShownToken(ArmorHudModule::WidgetShown value) {
+    switch (value) {
+        case ArmorHudModule::WidgetShown::Always: return "always";
+        case ArmorHudModule::WidgetShown::IfAnyPresent: return "if_any_present";
+        case ArmorHudModule::WidgetShown::NotEmpty: return "not_empty";
+        case ArmorHudModule::WidgetShown::DamagedPieces: return "damaged_pieces";
+    }
+    return "not_empty";
+}
+
+ArmorHudModule::OffhandSlotBehavior parseOffhandBehaviorValue(std::string_view value, ArmorHudModule::OffhandSlotBehavior fallback) {
+    value = trimView(value);
+    if (value == "always_ignore") return ArmorHudModule::OffhandSlotBehavior::AlwaysIgnore;
+    if (value == "adhere") return ArmorHudModule::OffhandSlotBehavior::Adhere;
+    if (value == "always_leave_space") return ArmorHudModule::OffhandSlotBehavior::AlwaysLeaveSpace;
+    return fallback;
+}
+const char* offhandBehaviorToken(ArmorHudModule::OffhandSlotBehavior value) {
+    switch (value) {
+        case ArmorHudModule::OffhandSlotBehavior::AlwaysIgnore: return "always_ignore";
+        case ArmorHudModule::OffhandSlotBehavior::Adhere: return "adhere";
+        case ArmorHudModule::OffhandSlotBehavior::AlwaysLeaveSpace: return "always_leave_space";
+    }
+    return "adhere";
+}
+
+ArmorHudModule::DurabilityDisplay parseDurabilityDisplayValue(std::string_view value, ArmorHudModule::DurabilityDisplay fallback) {
+    value = trimView(value);
+    if (value == "bar") return ArmorHudModule::DurabilityDisplay::Bar;
+    if (value == "numeric") return ArmorHudModule::DurabilityDisplay::Numeric;
+    if (value == "percentage") return ArmorHudModule::DurabilityDisplay::Percentage;
+    return fallback;
+}
+const char* durabilityDisplayToken(ArmorHudModule::DurabilityDisplay value) {
+    switch (value) {
+        case ArmorHudModule::DurabilityDisplay::Bar: return "bar";
+        case ArmorHudModule::DurabilityDisplay::Numeric: return "numeric";
+        case ArmorHudModule::DurabilityDisplay::Percentage: return "percentage";
+    }
+    return "bar";
+}
+
+ArmorHudModule::Anchor parseAnchorValue(std::string_view value, ArmorHudModule::Anchor fallback) {
+    value = trimView(value);
+    if (value == "top_center") return ArmorHudModule::Anchor::TopCenter;
+    if (value == "top") return ArmorHudModule::Anchor::Top;
+    if (value == "vertical_center") return ArmorHudModule::Anchor::VertCenter;
+    if (value == "bottom") return ArmorHudModule::Anchor::Bottom;
+    if (value == "hotbar") return ArmorHudModule::Anchor::Hotbar;
+    return fallback;
+}
+const char* anchorToken(ArmorHudModule::Anchor value) {
+    switch (value) {
+        case ArmorHudModule::Anchor::TopCenter: return "top_center";
+        case ArmorHudModule::Anchor::Top: return "top";
+        case ArmorHudModule::Anchor::VertCenter: return "vertical_center";
+        case ArmorHudModule::Anchor::Bottom: return "bottom";
+        case ArmorHudModule::Anchor::Hotbar: return "hotbar";
+    }
+    return "hotbar";
+}
+
+ArmorHudModule::Side parseSideValue(std::string_view value, ArmorHudModule::Side fallback) {
+    value = trimView(value);
+    if (value == "left") return ArmorHudModule::Side::Left;
+    if (value == "right") return ArmorHudModule::Side::Right;
+    return fallback;
+}
+const char* sideToken(ArmorHudModule::Side value) {
+    return value == ArmorHudModule::Side::Left ? "left" : "right";
+}
+
+ArmorHudModule::Orientation parseOrientationValue(std::string_view value, ArmorHudModule::Orientation fallback) {
+    value = trimView(value);
+    if (value == "horizontal") return ArmorHudModule::Orientation::Horizontal;
+    if (value == "vertical") return ArmorHudModule::Orientation::Vertical;
+    return fallback;
+}
+const char* orientationToken(ArmorHudModule::Orientation value) {
+    return value == ArmorHudModule::Orientation::Horizontal ? "horizontal" : "vertical";
+}
+
+// ---------------------------------------------------------------------------
+// Rendering primitives
+// ---------------------------------------------------------------------------
 class ScopedShaderColor {
 public:
     explicit ScopedShaderColor(void* screenContext) {
@@ -171,124 +398,70 @@ private:
     std::array<float, 4> mSaved{};
 };
 
-struct ClientTexture {
-    std::byte storage[24]{};
-};
-
-struct BedrockTextureData {
-    ClientTexture clientTexture;
-};
-
-enum class ResourceFileSystem : int {
-    UserPackage = 0
-};
-
 class ResourceLocation {
 public:
-    ResourceFileSystem fileSystem;
+    enum class FileSystem : int { UserPackage = 0 };
+    FileSystem fileSystem = FileSystem::UserPackage;
     std::string path;
-    std::uint64_t pathHash;
-    std::uint64_t fullHash;
+    std::uint64_t pathHash = 0;
+    std::uint64_t fullHash = 0;
 
-    explicit ResourceLocation(std::string_view value)
-        : fileSystem(ResourceFileSystem::UserPackage),
-          path(value),
-          pathHash(computeHash(path)),
-          fullHash(pathHash ^ static_cast<std::uint64_t>(fileSystem)) {}
-
-private:
-    static std::uint64_t computeHash(std::string_view value) {
+    explicit ResourceLocation(std::string_view value) : path(value) {
         constexpr std::uint64_t offset = 1469598103934665603ULL;
         constexpr std::uint64_t prime = 1099511628211ULL;
         std::uint64_t hash = offset;
-        for (unsigned char ch : value) hash = static_cast<std::uint64_t>(ch) ^ (prime * hash);
-        return hash;
-    }
-};
-
-class TexturePtr {
-public:
-    std::shared_ptr<const BedrockTextureData> clientTexture;
-    std::shared_ptr<ResourceLocation> resourceLocation;
-
-    const ClientTexture& getClientTexture() const {
-        static const ClientTexture empty{};
-        return clientTexture ? clientTexture->clientTexture : empty;
+        for (unsigned char ch : path) hash = static_cast<std::uint64_t>(ch) ^ (prime * hash);
+        pathHash = hash;
+        fullHash = pathHash ^ static_cast<std::uint64_t>(fileSystem);
     }
 };
 
 class HashedString {
 public:
-    std::uint64_t hash;
+    std::uint64_t hash = 0;
     std::string value;
-    mutable const HashedString* lastMatch;
+    mutable const HashedString* lastMatch = nullptr;
 
-    explicit HashedString(const char* text)
-        : hash(computeHash(text ? std::string_view(text) : std::string_view())),
-          value(text ? text : ""),
-          lastMatch(nullptr) {}
-
-private:
-    static std::uint64_t computeHash(std::string_view text) {
-        if (text.empty()) return 0;
+    explicit HashedString(const char* text) : value(text ? text : "") {
+        if (value.empty()) return;
         constexpr std::uint64_t offset = 0xCBF29CE484222325ULL;
         constexpr std::uint64_t prime = 0x100000001B3ULL;
         std::uint64_t result = offset;
-        for (char character : text) {
+        for (char character : value) {
             result = static_cast<std::uint64_t>(static_cast<unsigned char>(character)) ^ (prime * result);
         }
-        return result;
+        hash = result;
     }
 };
 
 using HudCameraRendererFn = void (*)(void*, void*, void*, void*, int);
+using HudMobEffectsRendererFn = void (*)(void*, void*, void*, void*, int);
 using BaseActorRenderContextCtorFn = void (*)(void*, void*, void*, void*);
-struct NbtTreeKey {
-    const char* data;
-    std::size_t len;
-};
-
-using NbtTreeFindFn = void* (*)(void*, const NbtTreeKey*);
+using NbtTreeFindFn = void* (*)(void*, const void*);
 using ItemStackBaseGetRawNameIdFn = std::string (*)(void*);
 using ItemRendererRenderGuiItemNewFn = std::uint64_t (*)(
     void*, void*, void*, unsigned int, unsigned char, std::uint64_t,
     float, float, float, float, float);
 
+struct NbtTreeKey {
+    const char* data;
+    std::size_t len;
+};
+
+namespace mem = armor_durability_status::memory;
+namespace offsets = armor_durability_status::sdk::offsets;
+
 HudCameraRendererFn hudCameraRendererOriginal = nullptr;
+HudMobEffectsRendererFn mobEffectsRendererOriginal = nullptr;
 BaseActorRenderContextCtorFn baseActorRenderContextCtor = nullptr;
 NbtTreeFindFn nbtTreeFind = nullptr;
 ItemStackBaseGetRawNameIdFn itemStackBaseGetRawNameId = nullptr;
 ItemRendererRenderGuiItemNewFn itemRendererRenderGuiItemNew = nullptr;
-// Published by the Hands module every layout pass so Armor can stack outside it
-// when both are aligned to the same side of the hotbar. Width 0 = Hands hidden/disabled.
-std::atomic<float> handsStripWidth{0.0f};
-std::atomic<int> handsStripAlign{0};
 std::vector<ArmorHudModule*> moduleInstances;
 std::mutex moduleInstancesMutex;
 armor_durability_status::hooks::Handle hudRendererHook = nullptr;
-
-constexpr std::array<const char*, SlotCount> HudElementIds{
-    "armor_durability_status.armorhud.helmet",
-    "armor_durability_status.armorhud.chestplate",
-    "armor_durability_status.armorhud.leggings",
-    "armor_durability_status.armorhud.boots",
-    "armor_durability_status.armorhud.offhand",
-    "armor_durability_status.armorhud.mainhand"
-};
-
-constexpr std::array<const char*, SlotCount> HudElementNames{
-    "Helmet", "Chestplate", "Leggings", "Boots", "Offhand", "Main Hand"
-};
-
-constexpr std::array<const char*, SlotCount> HudXKeys{
-    "hudHelmetPosX", "hudChestplatePosX", "hudLeggingsPosX", "hudBootsPosX", "hudOffhandPosX", "hudMainhandPosX"
-};
-
-constexpr std::array<const char*, SlotCount> HudYKeys{
-    "hudHelmetPosY", "hudChestplatePosY", "hudLeggingsPosY", "hudBootsPosY", "hudOffhandPosY", "hudMainhandPosY"
-};
-
-namespace mem = armor_durability_status::memory;
+armor_durability_status::hooks::Handle mobEffectsHook = nullptr;
+std::atomic<ArmorHudModule*> moduleInstance{nullptr};
 
 template <class Function>
 Function resolveFunction(mem::SignatureId id) {
@@ -314,14 +487,17 @@ void* getMinecraftGame(void* client) {
     if (fn) {
         if (void* game = fn(client)) return game;
     }
-    return *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(client) + armor_durability_status::sdk::offsets::ShulkerPreview::ClientInstanceMinecraftGame);
+    return *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(client) +
+        offsets::ShulkerPreview::ClientInstanceMinecraftGame);
 }
 
 void* getStackItem(void* stack) {
     if (!stack) return nullptr;
-    void* counter = *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(stack) + armor_durability_status::sdk::offsets::ShulkerPreview::ItemStackBaseItem);
+    void* counter = *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(stack) +
+        offsets::ShulkerPreview::ItemStackBaseItem);
     if (!counter) return nullptr;
-    return *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(counter) + armor_durability_status::sdk::offsets::ShulkerPreview::SharedCounterPointer);
+    return *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(counter) +
+        offsets::ShulkerPreview::SharedCounterPointer);
 }
 
 short getMaxDamage(void* stack) {
@@ -343,19 +519,6 @@ RectangleArea getFullClippingRectangle(void* context) {
     return context && fn ? fn(context) : RectangleArea{};
 }
 
-TexturePtr getTexture(void* context, const ResourceLocation& location) {
-    using Fn = TexturePtr (*)(void*, const ResourceLocation&, bool);
-    const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextGetTexture);
-    return context && fn ? fn(context, location, false) : TexturePtr{};
-}
-
-void drawImage(void* context, const ClientTexture& texture, const UiVec2& position, const UiVec2& size,
-               UiVec2 uv = {0.0f, 0.0f}, UiVec2 uvSize = {1.0f, 1.0f}) {
-    using Fn = void (*)(void*, const ClientTexture&, const UiVec2&, const UiVec2&, const UiVec2&, const UiVec2&, bool);
-    const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextDrawImage);
-    if (context && fn) fn(context, texture, position, size, uv, uvSize, false);
-}
-
 void fillRectangle(void* context, const RectangleArea& rect, const Color& color) {
     using Fn = void (*)(void*, const RectangleArea&, const Color&);
     const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextFillRectangle);
@@ -373,17 +536,20 @@ void flushImages(void* context, float alpha = 1.0f) {
 
 void setHudOpacity(void* context, float opacity) {
     if (!context) return;
-    void* screenContext = *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(context) + armor_durability_status::sdk::offsets::ShulkerPreview::MinecraftUIRenderContextScreenContext);
+    void* screenContext = *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(context) +
+        offsets::ShulkerPreview::MinecraftUIRenderContextScreenContext);
     if (!screenContext) return;
-    auto* constantBuffers = *reinterpret_cast<std::byte**>(reinterpret_cast<std::byte*>(screenContext) + armor_durability_status::sdk::offsets::ScreenContext::mActorShaderConstants);
+    auto* constantBuffers = *reinterpret_cast<std::byte**>(reinterpret_cast<std::byte*>(screenContext) +
+        offsets::ScreenContext::mActorShaderConstants);
     if (!constantBuffers) return;
-    auto* shaderConstantBuffer = *reinterpret_cast<std::byte**>(constantBuffers + armor_durability_status::sdk::offsets::ActorShaderConstants::mHudOpacity);
+    auto* shaderConstantBuffer = *reinterpret_cast<std::byte**>(constantBuffers +
+        offsets::ActorShaderConstants::mHudOpacity);
     if (!shaderConstantBuffer) return;
-    auto* opacityPtr = *reinterpret_cast<float**>(shaderConstantBuffer + armor_durability_status::sdk::offsets::ShaderConstant::mData);
+    auto* opacityPtr = *reinterpret_cast<float**>(shaderConstantBuffer + offsets::ShaderConstant::mData);
     if (!opacityPtr) return;
     if (*opacityPtr != opacity) {
         *opacityPtr = opacity;
-        *reinterpret_cast<std::uint8_t*>(shaderConstantBuffer + armor_durability_status::sdk::offsets::ShaderConstant::mDirty) = 1;
+        *reinterpret_cast<std::uint8_t*>(shaderConstantBuffer + offsets::ShaderConstant::mDirty) = 1;
     }
 }
 
@@ -398,11 +564,6 @@ bool needsTextureOpacityPass(void* stack) {
            name == "leather_horse_armor";
 }
 
-bool validRectangle(const RectangleArea& area) {
-    return std::isfinite(area.x0) && std::isfinite(area.x1) && std::isfinite(area.y0) && std::isfinite(area.y1) &&
-           area.x1 > area.x0 && area.y1 > area.y0;
-}
-
 void destroyBaseActorRenderContext(void* context) {
     using Fn = void (*)(void*);
     const Fn fn = resolveFunction<Fn>(mem::SignatureId::BaseActorRenderContextDtor);
@@ -412,114 +573,323 @@ void destroyBaseActorRenderContext(void* context) {
 std::size_t containerSize(void* container) {
     if (!container) return 0;
     auto* bytes = reinterpret_cast<std::byte*>(container);
-    const auto begin = *reinterpret_cast<std::uintptr_t*>(bytes + FillingContainerItemsOffset);
-    const auto end = *reinterpret_cast<std::uintptr_t*>(bytes + FillingContainerItemsOffset + sizeof(void*));
+    const auto begin = *reinterpret_cast<std::uintptr_t*>(bytes + kFillingContainerItemsOffset);
+    const auto end = *reinterpret_cast<std::uintptr_t*>(bytes + kFillingContainerItemsOffset + sizeof(void*));
     if (!begin || end < begin) return 0;
     const auto span = end - begin;
-    if (span % ItemStackSize != 0) return 0;
-    const auto count = span / ItemStackSize;
-    return count <= MaxContainerSlots ? count : 0;
+    if (span % kItemStackSize != 0) return 0;
+    const auto count = span / kItemStackSize;
+    return count <= kMaxContainerSlots ? count : 0;
 }
 
 void* containerStack(void* container, std::size_t slot) {
     if (!container) return nullptr;
     auto* bytes = reinterpret_cast<std::byte*>(container);
-    const auto begin = *reinterpret_cast<std::uintptr_t*>(bytes + FillingContainerItemsOffset);
-    const auto end = *reinterpret_cast<std::uintptr_t*>(bytes + FillingContainerItemsOffset + sizeof(void*));
+    const auto begin = *reinterpret_cast<std::uintptr_t*>(bytes + kFillingContainerItemsOffset);
+    const auto end = *reinterpret_cast<std::uintptr_t*>(bytes + kFillingContainerItemsOffset + sizeof(void*));
     if (!begin || end < begin) return nullptr;
     const auto span = end - begin;
-    if (span % ItemStackSize != 0) return nullptr;
-    const auto count = span / ItemStackSize;
-    if (slot >= count || count > MaxContainerSlots) return nullptr;
-    return reinterpret_cast<void*>(begin + slot * ItemStackSize);
+    if (span % kItemStackSize != 0) return nullptr;
+    const auto count = span / kItemStackSize;
+    if (slot >= count || count > kMaxContainerSlots) return nullptr;
+    return reinterpret_cast<void*>(begin + slot * kItemStackSize);
 }
 
 int getStackDamage(void* stack) {
     if (!stack || !nbtTreeFind) return 0;
-
     auto* stackBytes = reinterpret_cast<std::byte*>(stack);
-    void* compound = *reinterpret_cast<void**>(
-        stackBytes + armor_durability_status::sdk::offsets::ShulkerPreview::ItemStackBaseUserData);
+    void* compound = *reinterpret_cast<void**>(stackBytes + offsets::ShulkerPreview::ItemStackBaseUserData);
     if (!compound) return 0;
-
     NbtTreeKey key{"Damage", 6};
     auto* compoundBytes = reinterpret_cast<std::byte*>(compound);
-    void* treeRoot = compoundBytes + armor_durability_status::sdk::offsets::ShulkerPreview::CompoundTagTreeRoot;
-    void* treeEnd = compoundBytes + armor_durability_status::sdk::offsets::ShulkerPreview::CompoundTagTreeEnd;
+    void* treeRoot = compoundBytes + offsets::ShulkerPreview::CompoundTagTreeRoot;
+    void* treeEnd = compoundBytes + offsets::ShulkerPreview::CompoundTagTreeEnd;
     void* node = nbtTreeFind(treeRoot, &key);
     if (!node || node == treeEnd) return 0;
-
     auto* nodeBytes = reinterpret_cast<std::byte*>(node);
-    const auto type = *reinterpret_cast<const std::uint32_t*>(
-        nodeBytes + armor_durability_status::sdk::offsets::ShulkerPreview::NbtNodeType);
-    // TAG_Short = 2, TAG_Int = 3 (Damage can be either depending on version/stack)
+    const auto type = *reinterpret_cast<const std::uint32_t*>(nodeBytes + offsets::ShulkerPreview::NbtNodeType);
     if (type != 2 && type != 3) return 0;
-
     if (type == 2) {
-        const auto damage = *reinterpret_cast<const std::int16_t*>(
-            nodeBytes + armor_durability_status::sdk::offsets::ShulkerPreview::NbtNodeNumericValue);
+        const auto damage = *reinterpret_cast<const std::int16_t*>(nodeBytes + offsets::ShulkerPreview::NbtNodeNumericValue);
         return std::max(0, static_cast<int>(damage));
     }
-    const auto damage = *reinterpret_cast<const std::int32_t*>(
-        nodeBytes + armor_durability_status::sdk::offsets::ShulkerPreview::NbtNodeNumericValue);
+    const auto damage = *reinterpret_cast<const std::int32_t*>(nodeBytes + offsets::ShulkerPreview::NbtNodeNumericValue);
     return std::max(0, static_cast<int>(damage));
 }
 
-// True when the stack carries an "ench" tag (used to draw the enchant glint).
 bool isStackEnchanted(void* stack) {
     if (!stack || !nbtTreeFind) return false;
     auto* stackBytes = reinterpret_cast<std::byte*>(stack);
-    void* compound = *reinterpret_cast<void**>(
-        stackBytes + armor_durability_status::sdk::offsets::ShulkerPreview::ItemStackBaseUserData);
+    void* compound = *reinterpret_cast<void**>(stackBytes + offsets::ShulkerPreview::ItemStackBaseUserData);
     if (!compound) return false;
     NbtTreeKey key{"ench", 4};
     auto* compoundBytes = reinterpret_cast<std::byte*>(compound);
-    void* treeRoot = compoundBytes + armor_durability_status::sdk::offsets::ShulkerPreview::CompoundTagTreeRoot;
-    void* treeEnd = compoundBytes + armor_durability_status::sdk::offsets::ShulkerPreview::CompoundTagTreeEnd;
+    void* treeRoot = compoundBytes + offsets::ShulkerPreview::CompoundTagTreeRoot;
+    void* treeEnd = compoundBytes + offsets::ShulkerPreview::CompoundTagTreeEnd;
     void* node = nbtTreeFind(treeRoot, &key);
     return node && node != treeEnd;
 }
 
-// Number of items in the stack (0 if the stack is not valid).
 int getStackCount(void* stack) {
     if (!stack) return 0;
     auto* base = reinterpret_cast<std::byte*>(stack);
-    if (!*reinterpret_cast<std::uint8_t*>(base + armor_durability_status::sdk::offsets::Inventory::ItemStackValid)) return 0;
-    return *reinterpret_cast<std::uint8_t*>(base + armor_durability_status::sdk::offsets::Inventory::ItemStackCount);
+    if (!*reinterpret_cast<std::uint8_t*>(base + offsets::Inventory::ItemStackValid)) return 0;
+    return *reinterpret_cast<std::uint8_t*>(base + offsets::Inventory::ItemStackCount);
 }
 
 ActorEquipmentComponent* getEquipment(void* player) {
     if (!player) return nullptr;
     auto* context = reinterpret_cast<EntityContext*>(
-        reinterpret_cast<std::uintptr_t>(player) + armor_durability_status::sdk::offsets::Actor::mEntityContext);
+        reinterpret_cast<std::uintptr_t>(player) + offsets::Actor::mEntityContext);
     return context->tryGetComponent<ActorEquipmentComponent>();
 }
 
-std::array<void*, SlotCount> getHudStacks(void* player) {
-    std::array<void*, SlotCount> stacks{};
-    ActorEquipmentComponent* equipment = getEquipment(player);
-    if (!equipment) return stacks;
-    void* armor = equipment->armorContainer;
-    void* hand = equipment->hand;
-    if (containerSize(armor) >= 4) {
-        stacks[0] = containerStack(armor, 0);
-        stacks[1] = containerStack(armor, 1);
-        stacks[2] = containerStack(armor, 2);
-        stacks[3] = containerStack(armor, 3);
-    }
-    // Hand container is [mainhand, offhand] on current Bedrock builds → offhand = slot 1.
-    // Main hand always comes from the player carried-item accessor (authoritative).
-    if (containerSize(hand) >= 2) stacks[4] = containerStack(hand, 1);
-    stacks[5] = getCarriedItem(player);
-    return stacks;
+int getSelectedHotbarSlot(void* player) {
+    if (!player) return 0;
+    auto* inventory = *reinterpret_cast<std::byte**>(static_cast<std::byte*>(player) + offsets::Inventory::PlayerInventory);
+    if (!inventory) return 0;
+    int slot = 0;
+    std::memcpy(&slot, inventory + offsets::Inventory::SelectedSlot, sizeof(slot));
+    if (slot < 0 || slot > 8) return 0;
+    return slot;
 }
 
-// Fallback path: MinecraftUIRenderContext::finish runs for every screen. It is only used
-// when the HudCameraRenderer vtable hook cannot be installed, so the HUD is not invisible.
+// ---------------------------------------------------------------------------
+// Code-drawn art
+// ---------------------------------------------------------------------------
+
+// Draws a translucent rounded panel pixel-by-pixel with non-overlapping alpha runs.
+// style: 0 = Hotbar, 1 = Rounded Corners, 2 = Rounded, 3 = None.
+void drawPanel(void* context, float nx, float ny, float widthGui, float heightGui, int style, bool vertical, int count) {
+    if (style == 3 || widthGui <= 1.0f || heightGui <= 1.0f) return;
+    const int iw = std::max(2, static_cast<int>(std::lround(widthGui)));
+    const int ih = std::max(2, static_cast<int>(std::lround(heightGui)));
+    const int radius = (style == 1) ? 4 : 3;
+    const bool dividers = (style == 0 || style == 1);
+    const Color border = {0.0f, 0.0f, 0.0f, 0.84f};
+    const Color fill = (style == 2) ? Color{0.055f, 0.055f, 0.055f, 0.62f} : Color{0.045f, 0.045f, 0.045f, 0.58f};
+    const Color highlight = {1.0f, 1.0f, 1.0f, 0.08f};
+    const Color innerShadow = {0.0f, 0.0f, 0.0f, 0.24f};
+    const Color divider = {0.0f, 0.0f, 0.0f, 0.34f};
+
+    auto cornerInset = [&](int row) {
+        const int d = std::min(row, ih - 1 - row);
+        return d >= radius ? 0 : (radius - 1 - d);
+    };
+
+    for (int row = 0; row < ih; ++row) {
+        const int inset = cornerInset(row);
+        if (iw - inset * 2 <= 0) continue;
+        const float x0 = nx + static_cast<float>(inset);
+        const float x1 = nx + static_cast<float>(iw - inset);
+        const float y0 = ny + static_cast<float>(row);
+        const float y1 = y0 + 1.0f;
+        if (row == 0 || row == ih - 1 || iw - inset * 2 <= 2) {
+            fillRectangle(context, {x0, x1, y0, y1}, border);
+        } else {
+            fillRectangle(context, {x0, x0 + 1.0f, y0, y1}, border);
+            fillRectangle(context, {x0 + 1.0f, x1 - 1.0f, y0, y1}, fill);
+            fillRectangle(context, {x1 - 1.0f, x1, y0, y1}, border);
+        }
+    }
+
+    // Subtle inner top highlight and bottom shadow.
+    if (ih >= 6 && iw >= 6) {
+        const int inset1 = cornerInset(1);
+        fillRectangle(context,
+            {nx + inset1 + 1.0f, nx + iw - inset1 - 1.0f, ny + 1.0f, ny + 2.0f}, highlight);
+        const int inset2 = cornerInset(ih - 2);
+        fillRectangle(context,
+            {nx + inset2 + 1.0f, nx + iw - inset2 - 1.0f, ny + ih - 2.0f, ny + ih - 1.0f}, innerShadow);
+    }
+
+    if (dividers && count > 1) {
+        if (!vertical) {
+            for (int k = 1; k < count; ++k) {
+                const float x = nx + static_cast<float>(k) * kStepGui;
+                if (x > nx + 2.0f && x < nx + iw - 2.0f) {
+                    fillRectangle(context, {x, x + 1.0f, ny + 2.0f, ny + ih - 2.0f}, divider);
+                }
+            }
+        } else {
+            for (int k = 1; k < count; ++k) {
+                const float y = ny + static_cast<float>(k) * kStepGui;
+                if (y > ny + 2.0f && y < ny + ih - 2.0f) {
+                    fillRectangle(context, {nx + 2.0f, nx + iw - 2.0f, y, y + 1.0f}, divider);
+                }
+            }
+        }
+    }
+}
+
+// 16x16 code-drawn empty armor slot icons: 0 helmet, 1 chestplate, 2 leggings, 3 boots.
+// '.' transparent, 'o' outline, 'f' fill.
+constexpr const char* kEmptyArmorIcons[4][16] = {
+    {
+        "................",
+        ".....oooooo.....",
+        "...oooffffooo...",
+        "..ooffffffffoo..",
+        ".ooffffffffffoo.",
+        ".ofoooooooooofo.",
+        ".ofo........ofo.",
+        ".ofo........ofo.",
+        ".ofo........ofo.",
+        ".ofo........ofo.",
+        ".ofo........ofo.",
+        ".ooo........ooo.",
+        "..ooo......ooo..",
+        "..oooooooooooo..",
+        "................",
+        "................",
+    },
+    {
+        "................",
+        "..ooo......ooo..",
+        ".oofoo....oofoo.",
+        ".offfoooooofffo.",
+        ".offffffffffffo.",
+        ".offffffffffffo.",
+        ".ooffooooooffoo.",
+        "..offo....offo..",
+        "..oofo....ofoo..",
+        "...ofoo..oofo...",
+        "...offo..offo...",
+        "...offo..offo...",
+        "...oofo..ofoo...",
+        "....ooo..ooo....",
+        "................",
+        "................",
+    },
+    {
+        "................",
+        "...oooooooooo...",
+        "..ooffffffffoo..",
+        "..offffffffffo..",
+        "..offffffffffo..",
+        "..ooffooooffoo..",
+        "...offo..offo...",
+        "...offo..offo...",
+        "...offo..offo...",
+        "...offo..offo...",
+        "...offo..offo...",
+        "...offo..offo...",
+        "...offo..offo...",
+        "...ofoo..oofo...",
+        "...ooo....ooo...",
+        "................",
+    },
+    {
+        "................",
+        "................",
+        "...oooo..oooo...",
+        "...offo..offo...",
+        "...offo..offo...",
+        "...offo..offo...",
+        "...offo..offo...",
+        "...offo..offo...",
+        "...offo..offo...",
+        "...offo..offo...",
+        "..ooffo..offoo..",
+        "..offfo..offfo..",
+        "..offfo..offfo..",
+        ".oooooo..oooooo.",
+        "................",
+        "................",
+    },
+};
+
+void drawEmptyArmorIcon(void* context, float nx, float ny, int pieceIndex) {
+    if (pieceIndex < 0 || pieceIndex >= 4) return;
+    const Color outline = {0.12f, 0.12f, 0.12f, 0.88f};
+    const Color body = {0.45f, 0.45f, 0.45f, 0.78f};
+    const char* const* rows = kEmptyArmorIcons[pieceIndex];
+    for (int row = 0; row < 16; ++row) {
+        const char* line = rows[row];
+        int col = 0;
+        while (col < 16) {
+            const char c = line[col];
+            if (c == '.') { ++col; continue; }
+            int end = col + 1;
+            while (end < 16 && line[end] == c) ++end;
+            const Color& color = (c == 'o') ? outline : body;
+            fillRectangle(context,
+                {nx + static_cast<float>(col), nx + static_cast<float>(end), ny + static_cast<float>(row), ny + static_cast<float>(row + 1)},
+                color);
+            col = end;
+        }
+    }
+}
+
+// uku's 8x8 warning icon (warn.png) reproduced as code pixel data.
+// Palette: 0 transparent, 1 #9D0D0D, 2 #E4B9B9, 3 #DD3232, 4 #EABDBD,
+// 5 #D22323, 6 #B90F0F, 7 #8C0B0B, 8 #740A0A.
+constexpr std::uint8_t kWarningPixels[8][8] = {
+    {0, 0, 1, 1, 1, 1, 0, 0},
+    {0, 2, 3, 4, 5, 2, 7, 0},
+    {1, 4, 5, 2, 6, 2, 6, 8},
+    {1, 4, 6, 2, 6, 2, 6, 8},
+    {1, 5, 6, 6, 6, 6, 6, 8},
+    {1, 2, 6, 2, 6, 2, 6, 8},
+    {0, 7, 6, 6, 6, 6, 8, 0},
+    {0, 0, 8, 8, 8, 8, 0, 0},
+};
+constexpr Rgb kWarningPalette[9] = {
+    {0, 0, 0},
+    {157, 13, 13},
+    {228, 185, 185},
+    {221, 50, 50},
+    {234, 189, 189},
+    {210, 35, 35},
+    {185, 15, 15},
+    {140, 11, 11},
+    {116, 10, 10},
+};
+
+void drawWarningIcon(void* context, float nx, float ny) {
+    for (int row = 0; row < 8; ++row) {
+        int col = 0;
+        while (col < 8) {
+            const std::uint8_t index = kWarningPixels[row][col];
+            if (index == 0) { ++col; continue; }
+            int end = col + 1;
+            while (end < 8 && kWarningPixels[row][end] == index) ++end;
+            fillRectangle(context,
+                {nx + static_cast<float>(col), nx + static_cast<float>(end), ny + static_cast<float>(row), ny + static_cast<float>(row + 1)},
+                colorFromRgb(kWarningPalette[index], 1.0f));
+            col = end;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Runtime item info
+// ---------------------------------------------------------------------------
+struct ArmorInfo {
+    int piece = 0;
+    void* stack = nullptr;
+    void* item = nullptr;
+    bool hasItem = false;
+    int damage = 0;
+    int maxDamage = 0;
+    int count = 0;
+};
+
+struct HandInfo {
+    void* stack = nullptr;
+    void* item = nullptr;
+    bool hasItem = false;
+    int damage = 0;
+    int maxDamage = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Hooks
+// ---------------------------------------------------------------------------
 void renderPass(void* context, void*) {
     if (!context || !armor_durability_status::launcher::isHudScreenOpen()) return;
     void* client = *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(context) +
-        armor_durability_status::sdk::offsets::ShulkerPreview::MinecraftUIRenderContextClient);
+        offsets::ShulkerPreview::MinecraftUIRenderContextClient);
     if (!client) return;
     void* knownClient = armor_durability_status::core::gamehooks::clientInstance();
     if (knownClient && knownClient != client) return;
@@ -536,8 +906,6 @@ void renderPass(void* context, void*) {
     }
 }
 
-// HudCameraRenderer::render only runs for hud_screen, so drawing here keeps the HUD out of
-// the inventory, pause menu, chat and other screens (same as the old version).
 void hudCameraRendererDetour(void* self, void* context, void* client, void* owner, int pass) {
     if (hudCameraRendererOriginal) hudCameraRendererOriginal(self, context, client, owner, pass);
     if (!context || !client || !armor_durability_status::launcher::isHudScreenOpen()) return;
@@ -554,20 +922,52 @@ void hudCameraRendererDetour(void* self, void* context, void* client, void* owne
     }
 }
 
+// Best-effort shift of Bedrock's status effect icons (HudMobEffectsRenderer owner UIControl).
+void hudMobEffectsRendererDetour(void* self, void* context, void* client, void* owner, int pass) {
+    ArmorHudModule* mod = moduleInstance.load(std::memory_order_acquire);
+    float shift = 0.0f;
+    if (mod && owner && armor_durability_status::launcher::isHudScreenOpen()) {
+        shift = mod->effectsPushShiftGui();
+    }
+    std::byte* ownerBytes = static_cast<std::byte*>(owner);
+    float oldCachedY = 0.0f;
+    float oldRelativeY = 0.0f;
+    bool shifted = false;
+    if (shift > 0.0f && shift < 2000.0f && ownerBytes) {
+        // UIControl: +0x14 cachedPosition.y, +0x3C parentRelativePosition.y.
+        std::memcpy(&oldCachedY, ownerBytes + 0x14, sizeof(float));
+        std::memcpy(&oldRelativeY, ownerBytes + 0x3C, sizeof(float));
+        const float newCachedY = oldCachedY + shift;
+        const float newRelativeY = oldRelativeY + shift;
+        std::memcpy(ownerBytes + 0x14, &newCachedY, sizeof(float));
+        std::memcpy(ownerBytes + 0x3C, &newRelativeY, sizeof(float));
+        shifted = true;
+    }
+    if (mobEffectsRendererOriginal) mobEffectsRendererOriginal(self, context, client, owner, pass);
+    if (shifted) {
+        std::memcpy(ownerBytes + 0x14, &oldCachedY, sizeof(float));
+        std::memcpy(ownerBytes + 0x3C, &oldRelativeY, sizeof(float));
+    }
 }
 
-ArmorHudModule::ArmorHudModule(Group group)
-    : Module(group == Group::Hands ? "Hands" : "Armor",
-             group == Group::Hands
-                 ? "Displays the offhand and main-hand items with their remaining durability."
-                 : "Displays armor pieces with their remaining durability."),
-      m_group(group) {
-    // Armor keeps the id it had when it was called ArmorHUD so existing menu/HUD state still lines up.
-    if (group == Group::Armor) moduleId = "armor_durability_status.ArmorHUD";
-    // Default alignment: armor on the right of the hotbar, hands on the left, so they don't overlap.
-    m_alignHotbar = group == Group::Hands ? 1 : 2;
-    std::lock_guard lock(moduleInstancesMutex);
-    moduleInstances.push_back(this);
+} // namespace
+
+// ===========================================================================
+// ArmorHudModule
+// ===========================================================================
+ArmorHudModule::ArmorHudModule()
+    : Module("Armor HUD", "Displays armor and hand durability on the HUD.") {
+    // Keep the old module id so launcher menu toggle state still lines up.
+    moduleId = "armor_durability_status.ArmorHUD";
+    masterEnabled = true;
+    keybindActive = true;
+    hideInHudEditor = true;
+    updateEnabledState();
+    moduleInstance.store(this, std::memory_order_release);
+    {
+        std::lock_guard lock(moduleInstancesMutex);
+        moduleInstances.push_back(this);
+    }
 }
 
 ArmorHudModule::~ArmorHudModule() {
@@ -577,28 +977,35 @@ ArmorHudModule::~ArmorHudModule() {
         moduleInstances.erase(std::remove(moduleInstances.begin(), moduleInstances.end(), this), moduleInstances.end());
         last = moduleInstances.empty();
     }
-    if (last && hudRendererHook) {
-        armor_durability_status::hooks::remove(hudRendererHook);
-        hudRendererHook = nullptr;
-        hudCameraRendererOriginal = nullptr;
+    if (moduleInstance.load(std::memory_order_acquire) == this) {
+        moduleInstance.store(nullptr, std::memory_order_release);
+    }
+    if (last) {
+        if (hudRendererHook) {
+            armor_durability_status::hooks::remove(hudRendererHook);
+            hudRendererHook = nullptr;
+            hudCameraRendererOriginal = nullptr;
+        }
+        if (mobEffectsHook) {
+            armor_durability_status::hooks::remove(mobEffectsHook);
+            mobEffectsHook = nullptr;
+            mobEffectsRendererOriginal = nullptr;
+        }
     }
 }
 
 void ArmorHudModule::onInit() {
     ensureMinecraftFont();
     baseActorRenderContextCtor = reinterpret_cast<BaseActorRenderContextCtorFn>(
-        armor_durability_status::memory::resolve(armor_durability_status::memory::SignatureId::BaseActorRenderContextCtor));
-    nbtTreeFind = reinterpret_cast<NbtTreeFindFn>(
-        armor_durability_status::memory::resolve(armor_durability_status::memory::SignatureId::NbtTreeFind));
+        mem::resolve(mem::SignatureId::BaseActorRenderContextCtor));
+    nbtTreeFind = reinterpret_cast<NbtTreeFindFn>(mem::resolve(mem::SignatureId::NbtTreeFind));
     itemStackBaseGetRawNameId = reinterpret_cast<ItemStackBaseGetRawNameIdFn>(
-        armor_durability_status::memory::resolve(armor_durability_status::memory::SignatureId::ItemStackBaseGetRawNameId));
+        mem::resolve(mem::SignatureId::ItemStackBaseGetRawNameId));
     itemRendererRenderGuiItemNew = reinterpret_cast<ItemRendererRenderGuiItemNewFn>(
-        armor_durability_status::memory::resolve(armor_durability_status::memory::SignatureId::ItemRendererRenderGuiItemNew));
+        mem::resolve(mem::SignatureId::ItemRendererRenderGuiItemNew));
 
     const std::uintptr_t hudRenderer = pl::memory::resolveVtableFunction(
-        "17HudCameraRenderer",
-        armor_durability_status::sdk::offsets::VTable::HudCameraRendererRender,
-        MinecraftLibrary);
+        "17HudCameraRenderer", offsets::VTable::HudCameraRendererRender, kMinecraftLibrary);
     if (hudRenderer && !hudRendererHook) {
         hudRendererHook = armor_durability_status::hooks::install(
             reinterpret_cast<void*>(hudRenderer),
@@ -608,930 +1015,887 @@ void ArmorHudModule::onInit() {
     if (!hudRendererHook) {
         armor_durability_status::core::uirender::subscribe(renderPass);
     }
+
+    const std::uintptr_t effectsRenderer = mem::resolve(mem::SignatureId::HudMobEffectsRendererRender);
+    if (effectsRenderer && !mobEffectsHook) {
+        mobEffectsHook = armor_durability_status::hooks::install(
+            reinterpret_cast<void*>(effectsRenderer),
+            reinterpret_cast<void*>(hudMobEffectsRendererDetour),
+            reinterpret_cast<void**>(&mobEffectsRendererOriginal));
+    }
 }
 
-void ArmorHudModule::onMenuRegistered() {
-    using namespace pl::modmenu;
-    ConfigSchemaBuilder schema;
-    schema.defaultCategory("config")
-        .category("config", "Config", "Layout, hotbar alignment and remaining durability")
-        .category("editor", "HUD Editor", "Placement and snapping while editing the HUD");
+ArmorHudModule::Config ArmorHudModule::snapshotConfig() const {
+    std::lock_guard lock(m_configMutex);
+    return m_config;
+}
 
-    auto node = [](std::string key, std::string title, std::string category, ConfigControlTypeV2 type) {
-        ConfigNodeV2 value;
-        value.id = key;
-        value.key = std::move(key);
-        value.title = std::move(title);
-        value.category = std::move(category);
-        value.type = type;
-        return value;
-    };
-    auto section = [&](const char* id, const char* title, const char* category) {
-        auto value = node(id, title, category, ConfigControlTypeV2::Section);
-        value.key.clear();
-        schema.node(std::move(value));
-    };
-    auto slider = [&](const char* key, std::string title, const char* category,
-                      const char* sectionId, const char* min, const char* max,
-                      const char* enabledKey = nullptr) {
-        auto value = node(key, std::move(title), category, ConfigControlTypeV2::SliderFloat);
-        value.section = sectionId;
-        value.minValue = min;
-        value.maxValue = max;
-        value.step = "1";
-        value.unit = " px";
-        if (enabledKey) value.visibleWhen = {{enabledKey, ConfigConditionOpV2::Truthy, {}}};
-        schema.node(std::move(value));
-    };
-
-    const bool hands = m_group == Group::Hands;
-
-    section("group_layout", "Group Layout", "config");
-    {
-        auto orient = node("m_orientation", "Orientation", "config", ConfigControlTypeV2::Choice);
-        orient.section = "group_layout";
-        orient.choiceStyle = ConfigChoiceStyleV2::Chips;
-        orient.options.push_back({"0", "Vertical", {}, "0"});
-        orient.options.push_back({"1", "Horizontal", {}, "1"});
-        orient.defaultValue = "0";
-        schema.node(std::move(orient));
-    }
-    slider("m_spacing", "Spacing", "config", "group_layout", "0", "28");
-    {
-        auto rev = node("m_reversed", "Reversed Order", "config", ConfigControlTypeV2::Toggle);
-        rev.section = "group_layout";
-        rev.defaultValue = "false";
-        schema.node(std::move(rev));
-    }
-    {
-        auto col = node("m_collapseEmpty", "Collapse Empty Slots", "config", ConfigControlTypeV2::Toggle);
-        col.section = "group_layout";
-        col.defaultValue = "false";
-        schema.node(std::move(col));
-    }
-    {
-        auto align = node("m_alignHotbar", "Align With Hotbar", "config", ConfigControlTypeV2::Choice);
-        align.section = "group_layout";
-        align.description = "Places the HUD on the hotbar's row, 20 px to its left or right. Off uses the HUD Editor position.";
-        align.choiceStyle = ConfigChoiceStyleV2::Segmented;
-        align.options = {{"0", "Off"}, {"1", "Left"}, {"2", "Right"}};
-        align.defaultValue = hands ? "1" : "2";
-        schema.node(std::move(align));
-    }
-    {
-        auto hotbarBackground = node("m_hotbarBackground", "Hotbar Background", "config", ConfigControlTypeV2::Toggle);
-        hotbarBackground.section = "group_layout";
-        hotbarBackground.defaultValue = "true";
-        schema.node(std::move(hotbarBackground));
-    }
-
-    // Hands only: choose which hand slots are shown (Offhand / Main Hand).
-    if (hands) {
-        section("hand_slots", "Hands Displayed", "config");
-        auto showSlots = node("hand_slots_group", "Hands Displayed", "config", ConfigControlTypeV2::ToggleGroup);
-        showSlots.key.clear();
-        showSlots.section = "hand_slots";
-        showSlots.description = "Only the toggled hand slots are drawn. Turn one off to hide it completely.";
-        showSlots.choiceStyle = ConfigChoiceStyleV2::Chips;
-        showSlots.options = {
-            {"m_offhandDurability", "Offhand", {}, "m_offhandDurability"},
-            {"m_mainhandDurability", "Main Hand", {}, "m_mainhandDurability"}
-        };
-        schema.node(std::move(showSlots));
-    }
-
-    section("remaining_durability", "Remaining Durability", "config");
-    {
-        auto text = node("m_durabilityText", "Durability Text", "config", ConfigControlTypeV2::Choice);
-        text.section = "remaining_durability";
-        text.choiceStyle = ConfigChoiceStyleV2::Segmented;
-        text.options = {{"0", "Off"}, {"1", "On"}};
-        text.defaultValue = "1";
-        schema.node(std::move(text));
-    }
-    {
-        auto colored = node("m_coloredDurabilityText", "Coloured Durability Text", "config", ConfigControlTypeV2::Toggle);
-        colored.section = "remaining_durability";
-        colored.description = "Colours the number from green to red as the item wears down.";
-        colored.defaultValue = "false";
-        schema.node(std::move(colored));
-    }
-
-    auto help = node("editor_help", "Move Items In The HUD Editor", "editor", ConfigControlTypeV2::Info);
-    help.key.clear();
-    help.description = "Open the HUD Editor to drag the group. Dragging only applies while Align With Hotbar is Off.";
-    schema.node(std::move(help));
-    section("snapping", "Snapping", "editor");
-    auto snapping = node("snap_targets", "Snap To", "editor", ConfigControlTypeV2::ToggleGroup);
-    snapping.key.clear();
-    snapping.section = "snapping";
-    snapping.choiceStyle = ConfigChoiceStyleV2::Chips;
-    snapping.options = {
-        {"grid", "Grid", {}, "m_snapToGrid"},
-        {"items", "Other Items", {}, "m_snapToElements"},
-        {"center", "Screen Center", {}, "m_snapToScreenCenter"}
-    };
-    schema.node(std::move(snapping));
-    slider("m_gridSize", "Grid Size", "editor", "snapping", "1", "100", "m_snapToGrid");
-    slider("m_gridGap", "Gap Between Items", "editor", "snapping", "0", "100", "m_snapToElements");
-    slider("m_snapThreshold", "Snap Distance", "editor", "snapping", "1", "100");
-
-    pl::modmenu::setConfigSchemaJson(moduleId, schema.toJson());
+float ArmorHudModule::effectsPushShiftGui() const {
+    return m_effectsPushShiftGui.load(std::memory_order_acquire);
 }
 
 void ArmorHudModule::onDisable() {
-    if (m_group == Group::Hands) handsStripWidth.store(0.0f, std::memory_order_release);
-    clearRuntime();
+    m_effectsPushShiftGui.store(0.0f, std::memory_order_release);
+    {
+        std::lock_guard lock(m_frameMutex);
+        m_frame = FrameState{};
+    }
     pl::modmenu::submitDrawCommands(moduleId, std::span<const pl::modmenu::DrawCommand>{});
     pl::modmenu::submitHudEditorElements(moduleId, std::span<const pl::modmenu::HudEditorElement>{});
 }
 
+void ArmorHudModule::onMenuRegistered() {
+    using namespace pl::modmenu;
+    const Config cfg = snapshotConfig();
+    const bool enabledNow = masterEnabled;
 
-void ArmorHudModule::applyGroupLayout(ConfigSnapshot& config, const std::array<bool, 6>& hasItem) {
-    std::array<std::size_t, SlotCount> order{};
-    for (std::size_t i = 0; i < SlotCount; ++i) order[i] = i;
-    if (config.reversed) {
-        for (std::size_t i = 0; i < SlotCount / 2; ++i) std::swap(order[i], order[SlotCount - 1 - i]);
-    }
+    ConfigSchemaBuilder schema;
+    schema.defaultCategory("style")
+        .category("style", "Style", "Appearance, visibility and durability display")
+        .category("position", "Position", "Where the armor HUD sits on screen")
+        .category("warning", "Warning", "Low durability warning and breaking sound");
 
-    const bool vertical = config.orientation == 0;
-
-    for (std::size_t i = 0; i < SlotCount; ++i) {
-        config.slots[i].x = -10000.0f;
-        config.slots[i].y = -10000.0f;
-        if (config.uniformSize > 0.0f) config.slots[i].size = config.uniformSize;
-    }
-
-    // Measure the whole strip so it can be aligned to the hotbar.
-    float totalW = 0.0f;
-    float totalH = 0.0f;
-    std::size_t tiles = 0;
-    for (std::size_t i = 0; i < SlotCount; ++i) {
-        const auto& slot = config.slots[i];
-        if (!slot.enabled) continue;
-        if (config.collapseEmpty && !hasItem[i]) continue;
-        if (slot.size <= 0.0f) continue;
-        const float cellW = slot.size * HotbarCellWidth / VanillaItemSize;
-        const float cellH = slot.size * HotbarCellHeight / VanillaItemSize;
-        const float gap = tiles > 0 ? config.spacing : 0.0f;
-        if (vertical) {
-            totalW = std::max(totalW, cellW);
-            totalH += cellH + gap;
-        } else {
-            totalW += cellW + gap;
-            totalH = std::max(totalH, cellH);
-        }
-        ++tiles;
-    }
-
-    if (config.hands) {
-        handsStripWidth.store(tiles > 0 ? totalW : 0.0f, std::memory_order_release);
-        handsStripAlign.store(config.alignHotbar, std::memory_order_release);
-    }
-
-    // Align With Hotbar (0 = off, 1 = left, 2 = right).
-    // The strip sits on the hotbar's row, 20 px outside its left or right edge. The edge facing the
-    // hotbar stays fixed, so with collapsed slots a left strip fills in from the right (next to the
-    // hotbar) and a right strip fills in from the left (also next to the hotbar).
-    // Horizontal strip: vertically centered on the hotbar. Vertical strip: bottom-aligned with it.
-    const float guiScale = hudGuiScale.load(std::memory_order_acquire);
-    const float sideGap = AnchorSideGapGui * guiScale;
-    if (config.alignHotbar != 0 && guiScale > 0.0f && tiles > 0) {
-        const pl::modmenu::HudSurfaceSize surface = pl::modmenu::getHudSurfaceSize();
-        if (surface.width > 0.0f && surface.height > 0.0f) {
-            const float hotbarLeft = (surface.width - AnchorHotbarWidth * guiScale) * 0.5f;
-            const float hotbarRight = hotbarLeft + AnchorHotbarWidth * guiScale;
-            const float hotbarHeight = HotbarCellHeight * guiScale;
-            const float hotbarBottom = surface.height - AnchorHotbarBottomMargin * guiScale;
-            const float hotbarTop = hotbarBottom - hotbarHeight;
-
-            // Armor sits outside Hands when both are aligned to the same side of the hotbar.
-            float stackOffset = 0.0f;
-            if (!config.hands) {
-                const float handsWidth = handsStripWidth.load(std::memory_order_acquire);
-                if (handsWidth > 0.0f && handsStripAlign.load(std::memory_order_acquire) == config.alignHotbar) {
-                    stackOffset = handsWidth + sideGap;
-                }
-            }
-
-            const bool alignLeft = config.alignHotbar == 1;
-            config.groupX = alignLeft ? hotbarLeft - sideGap - stackOffset - totalW
-                                      : hotbarRight + sideGap + stackOffset;
-            config.groupY = vertical ? hotbarBottom - totalH
-                                     : hotbarTop + (hotbarHeight - totalH) * 0.5f;
-
-            config.groupX = std::clamp(config.groupX, 0.0f, std::max(0.0f, surface.width - totalW));
-            config.groupY = std::max(0.0f, config.groupY);
-        }
-    }
-
-    // groupX/Y = top-left of the strip (matches the single HUD editor box).
-    // Item icons sit inset inside each cell, same as hotbar item padding.
-    float cursorX = config.groupX;
-    float cursorY = config.groupY;
-    bool started = false;
-
-    for (std::size_t oi = 0; oi < SlotCount; ++oi) {
-        const std::size_t i = order[oi];
-        auto& slot = config.slots[i];
-        if (!slot.enabled) continue;
-        if (config.collapseEmpty && !hasItem[i]) continue;
-        if (slot.size <= 0.0f) continue;
-
-        // Same footprint whether or not the hotbar background is drawn,
-        // so toggling it only hides the art and never changes size/spacing.
-        const float cellW = slot.size * HotbarCellWidth / VanillaItemSize;
-        const float cellH = slot.size * HotbarCellHeight / VanillaItemSize;
-        const float insetX = slot.size * HotbarItemInsetX / VanillaItemSize;
-        const float insetY = slot.size * HotbarItemInsetY / VanillaItemSize;
-
-        // First tile: cursor is strip origin; item is inset inside the cell
-        slot.x = cursorX + insetX;
-        slot.y = cursorY + insetY;
-        started = true;
-
-        if (vertical) cursorY += cellH + config.spacing;
-        else cursorX += cellW + config.spacing;
-    }
-    (void)started;
-}
-
-ArmorHudModule::ConfigSnapshot ArmorHudModule::snapshotConfig() const {
-    std::lock_guard lock(m_configMutex);
-    const bool armor = m_group == Group::Armor;
-    const float guiScale = currentGuiScale();
-    const float slotSize = SlotSizeGui * guiScale;
-
-    ConfigSnapshot snapshot{};
-    // enabled  = whether the slot is drawn for this module
-    // durability = always true; the global Durability Text toggle controls the number
-    // Hands: m_offhandDurability / m_mainhandDurability gate visibility of each hand slot
-    snapshot.slots = std::array<SlotConfig, SlotCount>{
-        SlotConfig{armor, true, hudHelmetPosX, hudHelmetPosY, slotSize},
-        SlotConfig{armor, true, hudChestplatePosX, hudChestplatePosY, slotSize},
-        SlotConfig{armor, true, hudLeggingsPosX, hudLeggingsPosY, slotSize},
-        SlotConfig{armor, true, hudBootsPosX, hudBootsPosY, slotSize},
-        SlotConfig{!armor && m_offhandDurability, true, hudOffhandPosX, hudOffhandPosY, slotSize},
-        SlotConfig{!armor && m_mainhandDurability, true, hudMainhandPosX, hudMainhandPosY, slotSize}
+    auto makeNode = [&](const char* key, const char* title, const char* category, ConfigControlTypeV2 type,
+                        const char* description = "") {
+        ConfigNodeV2 node;
+        node.id = key;
+        node.key = key;
+        node.category = category;
+        node.title = title;
+        node.description = description;
+        node.type = type;
+        return node;
     };
-    snapshot.hotbarBackground = m_hotbarBackground;
-    // Only the remaining durability number is shown.
-    snapshot.showDamage = false;
-    snapshot.showRemaining = true;
-    snapshot.showMaxDurability = false;
-    snapshot.showPercentage = false;
-    snapshot.durabilityTextSize = DurabilityTextSizeGui * guiScale;
-    // Horizontal -> above. Vertical -> right when aligned right of the hotbar, otherwise left.
-    // (0 = right, 1 = left, 2 = below, 3 = above)
-    snapshot.durabilityTextPosition = m_orientation == 1 ? 3 : (m_alignHotbar == 2 ? 0 : 1);
-    snapshot.durabilityTextGap = DurabilityTextGapGui * guiScale;
-    snapshot.textColor = 0xFFFFFFFFu;
-    snapshot.gridSize = m_gridSize;
-    snapshot.gridGap = m_gridGap;
-    snapshot.snapThreshold = m_snapThreshold;
-    snapshot.snapFlags =
-        (m_snapToGrid ? pl::modmenu::HudSnapGrid : pl::modmenu::HudSnapNone) |
-        (m_snapToElements ? pl::modmenu::HudSnapElements : pl::modmenu::HudSnapNone) |
-        (m_snapToScreenCenter ? pl::modmenu::HudSnapScreenCenter : pl::modmenu::HudSnapNone);
-    snapshot.groupX = armor ? hudHelmetPosX : hudOffhandPosX;
-    snapshot.groupY = armor ? hudHelmetPosY : hudOffhandPosY;
-    snapshot.orientation = m_orientation;
-    snapshot.spacing = m_spacing;
-    snapshot.reversed = m_reversed;
-    snapshot.collapseEmpty = m_collapseEmpty;
-    snapshot.uniformSize = slotSize;
-    snapshot.alignHotbar = m_alignHotbar;
-    snapshot.hands = !armor;
-    snapshot.durabilityText = m_durabilityText != 0;
-    snapshot.coloredDurabilityText = m_coloredDurabilityText;
-    return snapshot;
+    auto addNode = [&](ConfigNodeV2 node, std::string defaultValue, std::string currentValue) {
+        node.defaultValue = std::move(defaultValue);
+        node.currentValue = std::move(currentValue);
+        node.hasCurrentValue = true;
+        schema.node(std::move(node));
+    };
+    auto boolString = [](bool value) { return std::string(value ? "true" : "false"); };
+    auto addToggle = [&](const char* key, const char* title, const char* category, bool defaultValue, bool current,
+                         const char* description = "") {
+        auto node = makeNode(key, title, category, ConfigControlTypeV2::Toggle, description);
+        addNode(std::move(node), boolString(defaultValue), boolString(current));
+    };
+    auto addChoice = [&](const char* key, const char* title, const char* category, const char* defaultValue,
+                         const char* currentValue, std::vector<ConfigOptionV2> options,
+                         const char* description = "") {
+        auto node = makeNode(key, title, category, ConfigControlTypeV2::Choice, description);
+        node.choiceStyle = options.size() > 3 ? ConfigChoiceStyleV2::Dropdown : ConfigChoiceStyleV2::Segmented;
+        node.options = std::move(options);
+        addNode(std::move(node), defaultValue, currentValue);
+    };
+    auto addIntSlider = [&](const char* key, const char* title, const char* category, int minValue, int maxValue,
+                            int defaultValue, int currentValue, const char* description = "") {
+        auto node = makeNode(key, title, category, ConfigControlTypeV2::SliderInt, description);
+        node.minValue = std::to_string(minValue);
+        node.maxValue = std::to_string(maxValue);
+        node.step = "1";
+        addNode(std::move(node), std::to_string(defaultValue), std::to_string(currentValue));
+    };
+
+    // Style tab (same order and labels as uku's StyleTab).
+    addToggle("enabled", "Enabled", "style", true, enabledNow);
+    addChoice("style", "Style", "style", "hotbar", styleToken(cfg.style),
+              {{"hotbar", "Hotbar"}, {"rounded_corners", "Rounded Corners"}, {"rounded", "Rounded"}, {"none", "None"}});
+    addChoice("widgetShown", "Show Widget", "style", "not_empty", widgetShownToken(cfg.widgetShown),
+              {{"always", "Always"}, {"if_any_present", "If Any Present"}, {"not_empty", "Not Empty"}, {"damaged_pieces", "Damaged Pieces"}},
+              "Which armor pieces keep the widget visible");
+    addChoice("offhandSlotBehavior", "Offhand Slot", "style", "adhere", offhandBehaviorToken(cfg.offhandSlotBehavior),
+              {{"always_ignore", "Always Ignore"}, {"adhere", "Adhere"}, {"always_leave_space", "Always Leave Space"}},
+              "Reserve hotbar space for the offhand slot");
+    addChoice("durabilityDisplay", "Durability Display", "style", "bar", durabilityDisplayToken(cfg.durabilityDisplay),
+              {{"bar", "Bar"}, {"numeric", "Numeric"}, {"percentage", "Percentage"}});
+    addToggle("reversed", "Reversed", "style", false, cfg.reversed);
+    addToggle("iconsShown", "Show Icons", "style", true, cfg.iconsShown);
+    addToggle("offHandDurability", "Show Offhand Durability", "style", true, cfg.offHandDurability);
+    addToggle("mainHandDurability", "Show Main Hand Durability", "style", false, cfg.mainHandDurability);
+    {
+        auto node = makeNode("keybind", "Toggle Armor Hud", "style", ConfigControlTypeV2::Keybind,
+                             "Key that toggles the HUD");
+        addNode(std::move(node), "0", std::to_string(keybind));
+    }
+
+    // Position tab.
+    addChoice("anchor", "Anchor", "position", "hotbar", anchorToken(cfg.anchor),
+              {{"top_center", "Top Center"}, {"top", "Top"}, {"vertical_center", "Vertical Center"}, {"bottom", "Bottom"}, {"hotbar", "Hotbar"}});
+    addChoice("side", "Side", "position", "left", sideToken(cfg.side), {{"left", "Left"}, {"right", "Right"}});
+    addChoice("orientation", "Orientation", "position", "horizontal", orientationToken(cfg.orientation),
+              {{"horizontal", "Horizontal"}, {"vertical", "Vertical"}});
+    addToggle("pushBossbars", "Push Bossbars", "position", true, cfg.pushBossbars,
+              "Reserve space above boss bars when anchored to Top Center (Bedrock UI hook unavailable - reserved)");
+    addToggle("pushStatusEffectIcons", "Push Effect Icons", "position", true, cfg.pushStatusEffectIcons,
+              "Shift status effect icons down below the HUD when anchored to Top and Right");
+    addToggle("pushSubtitles", "Push Subtitles", "position", true, cfg.pushSubtitles,
+              "Lift subtitles above the HUD when anchored to Bottom and Right (Bedrock UI hook unavailable - reserved)");
+    addIntSlider("offsetX", "X Offset", "position", -1000, 1000, 0, cfg.offsetX);
+    addIntSlider("offsetY", "Y Offset", "position", -1000, 1000, 0, cfg.offsetY);
+
+    // Warning tab.
+    addToggle("playBreakSound", "Play Breaking Sound", "warning", true, cfg.playBreakSound);
+    addToggle("warningShown", "Show Warning", "warning", true, cfg.warningShown);
+    addIntSlider("warningBobIntensity", "Icon Bob Intensity", "warning", 0, 20, 3, cfg.warningBobIntensity);
+    addIntSlider("minDurabilityValue", "Min Durability", "warning", 0, 1000, 20, cfg.minDurabilityValue);
+    {
+        auto node = makeNode("minDurabilityPercentage", "Min Durability", "warning", ConfigControlTypeV2::SliderFloat,
+                             "Show warnings at or below this durability fraction (0.1 = 10%)");
+        node.minValue = "0";
+        node.maxValue = "1";
+        node.step = "0.01";
+        addNode(std::move(node), "0.1", formatDoubleValue(cfg.minDurabilityPercentage));
+    }
+
+    pl::modmenu::setConfigSchemaJson(moduleId, schema.toJson());
 }
 
-void ArmorHudModule::clearRuntime() {
-    for (auto& slot : m_runtime) {
-        slot.hasItem.store(false, std::memory_order_release);
-        slot.damage.store(0, std::memory_order_release);
-        slot.maxDamage.store(0, std::memory_order_release);
-        slot.count.store(0, std::memory_order_release);
+bool ArmorHudModule::onMenuConfigChanged(std::string_view key, std::string_view value) {
+    if (key == "enabled") {
+        bool enabledValue = false;
+        if (parseBoolString(value, enabledValue)) setMasterEnabled(enabledValue);
+        return true;
     }
-}
-
-void ArmorHudModule::submitEditorElements(const ConfigSnapshot& config, const std::array<bool, 6>& hasItem) {
-    // One move box for the whole armor HUD strip (not per-slot).
-    // Size matches the drawn strip: slot height × full width, grows with spacing.
-    std::array<std::size_t, SlotCount> order{};
-    for (std::size_t i = 0; i < SlotCount; ++i) order[i] = i;
-    if (config.reversed) {
-        for (std::size_t i = 0; i < SlotCount / 2; ++i) std::swap(order[i], order[SlotCount - 1 - i]);
+    if (key == "keybind") {
+        int code = 0;
+        if (parseIntString(value, code)) keybind = code;
+        return true;
     }
 
-    std::size_t tileCount = 0;
-    float tileSize = config.uniformSize > 0.0f ? config.uniformSize : 48.0f;
-    for (std::size_t oi = 0; oi < SlotCount; ++oi) {
-        const std::size_t i = order[oi];
-        const SlotConfig& slot = config.slots[i];
-        if (!slot.enabled) continue;
-        if (config.collapseEmpty && !hasItem[i]) continue;
-        if (slot.size <= 0.0f) continue;
-        if (tileCount == 0 && config.uniformSize <= 0.0f) tileSize = slot.size;
-        ++tileCount;
+    std::lock_guard lock(m_configMutex);
+    auto updateBool = [&](bool& field) {
+        bool parsed = false;
+        if (parseBoolString(value, parsed)) field = parsed;
+    };
+    auto updateInt = [&](int& field, int lo, int hi) {
+        int parsed = 0;
+        if (parseIntString(value, parsed)) field = std::clamp(parsed, lo, hi);
+    };
+    auto updateDouble = [&](double& field, double lo, double hi) {
+        double parsed = 0.0;
+        if (parseDoubleString(value, parsed)) field = std::clamp(parsed, lo, hi);
+    };
+
+    if (key == "style") {
+        m_config.style = parseStyleValue(value, m_config.style);
+    } else if (key == "widgetShown") {
+        m_config.widgetShown = parseWidgetShownValue(value, m_config.widgetShown);
+    } else if (key == "offhandSlotBehavior") {
+        m_config.offhandSlotBehavior = parseOffhandBehaviorValue(value, m_config.offhandSlotBehavior);
+    } else if (key == "durabilityDisplay") {
+        m_config.durabilityDisplay = parseDurabilityDisplayValue(value, m_config.durabilityDisplay);
+    } else if (key == "reversed") {
+        updateBool(m_config.reversed);
+    } else if (key == "iconsShown") {
+        updateBool(m_config.iconsShown);
+    } else if (key == "offHandDurability") {
+        updateBool(m_config.offHandDurability);
+    } else if (key == "mainHandDurability") {
+        updateBool(m_config.mainHandDurability);
+    } else if (key == "anchor") {
+        m_config.anchor = parseAnchorValue(value, m_config.anchor);
+    } else if (key == "side") {
+        m_config.side = parseSideValue(value, m_config.side);
+    } else if (key == "orientation") {
+        m_config.orientation = parseOrientationValue(value, m_config.orientation);
+    } else if (key == "pushBossbars") {
+        updateBool(m_config.pushBossbars);
+    } else if (key == "pushStatusEffectIcons") {
+        updateBool(m_config.pushStatusEffectIcons);
+    } else if (key == "pushSubtitles") {
+        updateBool(m_config.pushSubtitles);
+    } else if (key == "offsetX") {
+        updateInt(m_config.offsetX, -1000, 1000);
+    } else if (key == "offsetY") {
+        updateInt(m_config.offsetY, -1000, 1000);
+    } else if (key == "playBreakSound") {
+        updateBool(m_config.playBreakSound);
+    } else if (key == "warningShown") {
+        updateBool(m_config.warningShown);
+    } else if (key == "warningBobIntensity") {
+        updateInt(m_config.warningBobIntensity, 0, 20);
+    } else if (key == "minDurabilityValue") {
+        updateInt(m_config.minDurabilityValue, 0, 1000);
+    } else if (key == "minDurabilityPercentage") {
+        updateDouble(m_config.minDurabilityPercentage, 0.0, 1.0);
+    } else {
+        return false;
     }
-
-    std::vector<pl::modmenu::HudEditorElement> elements;
-    if (tileCount == 0) {
-        pl::modmenu::submitHudEditorElements(moduleId, elements);
-        return;
-    }
-
-    const float cellW = tileSize * HotbarCellWidth / VanillaItemSize;
-    const float cellH = tileSize * HotbarCellHeight / VanillaItemSize;
-    const bool vertical = config.orientation == 0;
-    const float totalW = vertical
-        ? cellW
-        : (static_cast<float>(tileCount) * cellW + static_cast<float>(tileCount - 1) * config.spacing);
-    const float totalH = vertical
-        ? (static_cast<float>(tileCount) * cellH + static_cast<float>(tileCount - 1) * config.spacing)
-        : cellH;
-
-    pl::modmenu::HudEditorElement element;
-    const bool armorGroup = m_group == Group::Armor;
-    element.elementId = armorGroup ? "armor_durability_status.armorhud.group" : "armor_durability_status.hands.group";
-    element.displayName = armorGroup ? "Armor HUD" : "Hands HUD";
-    // Group position is stored on the first slot's keys (helmet for Armor, offhand for Hands).
-    element.positionKeyX = armorGroup ? "hudHelmetPosX" : "hudOffhandPosX";
-    element.positionKeyY = armorGroup ? "hudHelmetPosY" : "hudOffhandPosY";
-    element.x = config.groupX;
-    element.y = config.groupY;
-    element.width = std::max(1.0f, totalW);
-    element.height = std::max(1.0f, totalH);
-    element.gridSize = config.gridSize;
-    element.snapThreshold = config.snapThreshold;
-    element.gridGap = config.gridGap;
-    element.snapFlags = config.snapFlags;
-    elements.push_back(std::move(element));
-    pl::modmenu::submitHudEditorElements(moduleId, elements);
-}
-
-void ArmorHudModule::renderNative(void* context, void* client) {
-    if (!context || !client || !baseActorRenderContextCtor || !itemRendererRenderGuiItemNew) {
-        clearRuntime();
-        return;
-    }
-
-    void* localPlayer = getLocalPlayer(client);
-    if (!localPlayer) {
-        clearRuntime();
-        return;
-    }
-
-    ConfigSnapshot config = snapshotConfig();
-    const auto stacks = getHudStacks(localPlayer);
-    std::array<bool, SlotCount> hasItems{};
-    for (std::size_t i = 0; i < SlotCount; ++i) hasItems[i] = getStackItem(stacks[i]) != nullptr;
-    const pl::modmenu::HudSurfaceSize surface = pl::modmenu::getHudSurfaceSize();
-    const RectangleArea full = getFullClippingRectangle(context);
-    const bool canRender = surface.width > 0.0f && surface.height > 0.0f && validRectangle(full);
-    if (canRender) {
-        const float scale = surface.width / (full.x1 - full.x0);
-        if (std::isfinite(scale) && scale > 0.0f) hudGuiScale.store(scale, std::memory_order_release);
-    }
-    applyGroupLayout(config, hasItems);
-
-    alignas(16) std::byte baseActorRenderContext[armor_durability_status::sdk::offsets::ShulkerPreview::BaseActorRenderContextStorageSize]{};
-    void* itemRenderer = nullptr;
-    void* screenContext = nullptr;
-    if (canRender) {
-        screenContext = *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(context) + armor_durability_status::sdk::offsets::ShulkerPreview::MinecraftUIRenderContextScreenContext);
-        void* game = getMinecraftGame(client);
-        if (screenContext && game) {
-            baseActorRenderContextCtor(baseActorRenderContext, screenContext, client, game);
-            itemRenderer = *reinterpret_cast<void**>(baseActorRenderContext + armor_durability_status::sdk::offsets::ShulkerPreview::BaseActorRenderContextItemRenderer);
-        }
-    }
-    ScopedShaderColor shaderColor(screenContext);
-
-    const float uiWidth = full.x1 - full.x0;
-    const float uiHeight = full.y1 - full.y0;
-    bool renderedAny = false;
-
-    if (config.hotbarBackground && canRender) {
-        // Position-based tiles (NOT armor-piece-based):
-        //   leftmost/topmost visible tile → hotbar_0
-        //   next → hotbar_1, then hotbar_2, then hotbar_3 for the rest.
-        // When collapse/reorder shifts pieces, art stays tied to strip index.
-        std::array<std::size_t, SlotCount> order{};
-        for (std::size_t i = 0; i < SlotCount; ++i) order[i] = i;
-        if (config.reversed) {
-            for (std::size_t i = 0; i < SlotCount / 2; ++i) std::swap(order[i], order[SlotCount - 1 - i]);
-        }
-
-        struct BgRect {
-            float x;
-            float y;
-            float w;
-            float h;
-        };
-        std::array<BgRect, SlotCount> rects{};
-        std::size_t tileCount = 0;
-
-        // Pass 1: collect visible tile rects in strip order only
-        for (std::size_t oi = 0; oi < SlotCount; ++oi) {
-            const std::size_t i = order[oi];
-            const SlotConfig& slot = config.slots[i];
-            if (!slot.enabled || slot.size <= 0.0f) continue;
-            // Empty slots keep their tile unless empty slots are collapsed
-            if (!getStackItem(stacks[i]) && config.collapseEmpty) continue;
-            if (slot.x < -1000.0f || slot.y < -1000.0f) continue;
-
-            const float x = full.x0 + slot.x * uiWidth / surface.width;
-            const float y = full.y0 + slot.y * uiHeight / surface.height;
-            const float width = slot.size * uiWidth / surface.width;
-            const float height = slot.size * uiHeight / surface.height;
-            const float iconSize = std::max(1.0f, std::min(width, height));
-            const float backgroundWidth = iconSize * HotbarCellWidth / VanillaItemSize;
-            const float backgroundHeight = iconSize * HotbarCellHeight / VanillaItemSize;
-            const float backgroundX = x - iconSize * HotbarItemInsetX / VanillaItemSize;
-            const float backgroundY = y - iconSize * HotbarItemInsetY / VanillaItemSize;
-            if (!std::isfinite(backgroundX) || !std::isfinite(backgroundY) ||
-                !std::isfinite(backgroundWidth) || !std::isfinite(backgroundHeight)) continue;
-
-            rects[tileCount] = BgRect{backgroundX, backgroundY, backgroundWidth, backgroundHeight};
-            ++tileCount;
-        }
-
-        // Pass 2: one tile → one path → draw → flush (no shared TexturePtr array)
-        for (std::size_t tile = 0; tile < tileCount; ++tile) {
-            const char* path = "textures/ui/hotbar_3";
-            if (tile == 0) path = "textures/ui/hotbar_0";
-            else if (tile == 1) path = "textures/ui/hotbar_1";
-            else if (tile == 2) path = "textures/ui/hotbar_2";
-
-            ResourceLocation location(path);
-            TexturePtr tex = getTexture(context, location);
-            if (!tex.clientTexture) {
-                ResourceLocation fallback(HotbarTexturePath);
-                tex = getTexture(context, fallback);
-            }
-            if (!tex.clientTexture) continue;
-
-            const BgRect& rect = rects[tile];
-            // Copy out ClientTexture before any further getTexture calls
-            ClientTexture clientTex = tex.getClientTexture();
-            drawImage(context, clientTex, {rect.x, rect.y}, {rect.w, rect.h});
-            flushImages(context, HotbarSlotAlpha);
-        }
-
-        // Caps only with hotbar background on. Left=start, right=end.
-        // spacing > 0: each slot; spacing == 0: whole strip ends only.
-        TexturePtr startCapTexture = getTexture(context, ResourceLocation(HotbarStartCapPath));
-        TexturePtr endCapTexture = getTexture(context, ResourceLocation(HotbarEndCapPath));
-        if (tileCount > 0 && (startCapTexture.clientTexture || endCapTexture.clientTexture)) {
-            const bool capsPerSlot = config.spacing > 0.0f;
-            bool drewCap = false;
-            // Vanilla: cell 20x22, cap 1x22 -> cap width scales with cell height
-            auto capWidth = [](float cellH) { return std::max(1.0f, cellH * (1.0f / HotbarCellHeight)); };
-
-            if (capsPerSlot) {
-                for (std::size_t t = 0; t < tileCount; ++t) {
-                    const BgRect& rect = rects[t];
-                    const float w = capWidth(rect.h);
-                    if (startCapTexture.clientTexture) {
-                        drawImage(context, startCapTexture.getClientTexture(), {rect.x - w, rect.y}, {w, rect.h});
-                        drewCap = true;
-                    }
-                    if (endCapTexture.clientTexture) {
-                        drawImage(context, endCapTexture.getClientTexture(), {rect.x + rect.w, rect.y}, {w, rect.h});
-                        drewCap = true;
-                    }
-                }
-            } else {
-                const BgRect& first = rects[0];
-                const BgRect& last = rects[tileCount - 1];
-                const float w0 = capWidth(first.h);
-                const float w1 = capWidth(last.h);
-                if (startCapTexture.clientTexture) {
-                    drawImage(context, startCapTexture.getClientTexture(), {first.x - w0, first.y}, {w0, first.h});
-                    drewCap = true;
-                }
-                if (endCapTexture.clientTexture) {
-                    drawImage(context, endCapTexture.getClientTexture(), {last.x + last.w, last.y}, {w1, last.h});
-                    drewCap = true;
-                }
-            }
-            if (drewCap) flushImages(context, HotbarCapAlpha);
-        }
-    }
-
-    // Empty armor slot icons: drawn above the hotbar tile and behind the item,
-    // only while empty slots stay in the layout (collapse off).
-    if (canRender && !config.collapseEmpty) {
-        bool anyEmptyArmorSlot = false;
-        for (std::size_t i = 0; i < ArmorSlotOverlayFrames; ++i) {
-            if (config.slots[i].enabled && !getStackItem(stacks[i])) anyEmptyArmorSlot = true;
-        }
-        if (anyEmptyArmorSlot) {
-            TexturePtr overlayTexture = getTexture(context, ResourceLocation(ArmorSlotOverlayPath));
-            if (overlayTexture.clientTexture) {
-                const ClientTexture overlayClientTexture = overlayTexture.getClientTexture();
-                constexpr float frameWidth = 1.0f / static_cast<float>(ArmorSlotOverlayFrames);
-                for (std::size_t i = 0; i < ArmorSlotOverlayFrames; ++i) {
-                    const SlotConfig& slot = config.slots[i];
-                    if (!slot.enabled || slot.size <= 0.0f || getStackItem(stacks[i])) continue;
-                    if (slot.x < -1000.0f || slot.y < -1000.0f) continue;
-
-                    const float x = full.x0 + slot.x * uiWidth / surface.width;
-                    const float y = full.y0 + slot.y * uiHeight / surface.height;
-                    const float width = slot.size * uiWidth / surface.width;
-                    const float height = slot.size * uiHeight / surface.height;
-                    const float iconSize = std::max(1.0f, std::min(width, height));
-                    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(iconSize)) continue;
-
-                    drawImage(context, overlayClientTexture, {x, y}, {iconSize, iconSize},
-                              {static_cast<float>(i) * frameWidth, 0.0f}, {frameWidth, 1.0f});
-                }
-                flushImages(context);
-            }
-        }
-    }
-
-    if (itemRenderer && canRender && itemStackBaseGetRawNameId) {
-        bool renderedTexturePass = false;
-        setHudOpacity(context, 90.0f);
-        for (std::size_t i = 0; i < SlotCount; ++i) {
-            const SlotConfig& slot = config.slots[i];
-            void* stack = stacks[i];
-            void* item = getStackItem(stack);
-            if (!slot.enabled || !item || slot.size <= 0.0f || !needsTextureOpacityPass(stack)) continue;
-
-            const float x = full.x0 + slot.x * uiWidth / surface.width;
-            const float y = full.y0 + slot.y * uiHeight / surface.height;
-            const float width = slot.size * uiWidth / surface.width;
-            const float height = slot.size * uiHeight / surface.height;
-            const float iconSize = std::max(1.0f, std::min(width, height));
-            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(iconSize)) continue;
-
-            const unsigned int animationFrame = getItemAnimationFrame(item, localPlayer, stack);
-            itemRendererRenderGuiItemNew(
-                itemRenderer,
-                baseActorRenderContext,
-                stack,
-                animationFrame,
-                0,
-                0,
-                x,
-                y,
-                1.0f,
-                20.0f,
-                iconSize / VanillaItemSize);
-            renderedTexturePass = true;
-        }
-        if (renderedTexturePass) flushImages(context);
-        setHudOpacity(context, 1.0f);
-    }
-
-    for (std::size_t i = 0; i < SlotCount; ++i) {
-        void* stack = stacks[i];
-        void* item = getStackItem(stack);
-        const bool hasItem = item != nullptr;
-        int damage = 0;
-        int maxDamage = 0;
-        if (hasItem) {
-            damage = std::max(0, getStackDamage(stack));
-            maxDamage = std::max(0, static_cast<int>(getMaxDamage(stack)));
-        }
-        m_runtime[i].hasItem.store(hasItem, std::memory_order_release);
-        m_runtime[i].damage.store(damage, std::memory_order_release);
-        m_runtime[i].maxDamage.store(maxDamage, std::memory_order_release);
-        m_runtime[i].count.store(hasItem ? getStackCount(stack) : 0, std::memory_order_release);
-
-        const SlotConfig& slot = config.slots[i];
-        if (!slot.enabled || !hasItem || !itemRenderer || !canRender || slot.size <= 0.0f) continue;
-
-        const float x = full.x0 + slot.x * uiWidth / surface.width;
-        const float y = full.y0 + slot.y * uiHeight / surface.height;
-        const float width = slot.size * uiWidth / surface.width;
-        const float height = slot.size * uiHeight / surface.height;
-        const float iconSize = std::max(1.0f, std::min(width, height));
-        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(iconSize)) continue;
-
-        const unsigned int animationFrame = getItemAnimationFrame(item, localPlayer, stack);
-        // Pass 1: the item itself, drawn normally (this always worked).
-        itemRendererRenderGuiItemNew(
-            itemRenderer,
-            baseActorRenderContext,
-            stack,
-            animationFrame,
-            0,
-            0,
-            x,
-            y,
-            1.0f,
-            1.0f,
-            iconSize / VanillaItemSize);
-        // Pass 2: enchant glint. The enchanted version of the call only draws the glint layer, so
-        // (like the game's own item helper) the item is drawn plain first, then again with the glint
-        // flag and exactly the same position, opacity and scale so the glint lines up 1:1.
-        if (isStackEnchanted(stack)) {
-            itemRendererRenderGuiItemNew(
-                itemRenderer,
-                baseActorRenderContext,
-                stack,
-                animationFrame,
-                1,
-                0,
-                x,
-                y,
-                1.0f,
-                1.0f,
-                iconSize / VanillaItemSize);
-        }
-        renderedAny = true;
-    }
-
-    // Finish all item / glint drawing first so nothing else can be drawn over the bars afterwards.
-    if (itemRenderer) destroyBaseActorRenderContext(baseActorRenderContext);
-    if (renderedAny) flushImages(context);
-
-    // Durability bars (no textures), matches durability_bar_atlas.png.
-    // Drawn LAST so they sit on the very top layer, above the items and the enchant glint.
-    // 16x16 frame, 13x2 black track at (2,13), colored fill = top row, N px wide (N = 0..13).
-    // N comes from the percentage of durability remaining. Hidden at full durability (vanilla).
-    if (canRender) {
-        bool drewBar = false;
-        for (std::size_t i = 0; i < SlotCount; ++i) {
-            const SlotConfig& slot = config.slots[i];
-            if (!slot.enabled || slot.size <= 0.0f) continue;
-            if (slot.x < -1000.0f || slot.y < -1000.0f) continue;
-
-            void* stack = stacks[i];
-            void* item = getStackItem(stack);
-            if (!item) continue;
-
-            const int maxDamage = std::max(0, static_cast<int>(getMaxDamage(stack)));
-            if (maxDamage <= 0) continue;
-            const int damage = std::clamp(getStackDamage(stack), 0, maxDamage);
-            const int remaining = maxDamage - damage;
-            // Full durability -> no bar (vanilla behaviour)
-            if (remaining >= maxDamage) continue;
-
-            // percentage remaining -> 0..13 filled pixels (= atlas frame)
-            const int px = remaining > 0
-                ? std::clamp(static_cast<int>(std::lround(remaining * 13.0 / maxDamage)), 1, 13)
-                : 0;
-
-            const float x = full.x0 + slot.x * uiWidth / surface.width;
-            const float y = full.y0 + slot.y * uiHeight / surface.height;
-            const float width = slot.size * uiWidth / surface.width;
-            const float height = slot.size * uiHeight / surface.height;
-            const float iconSize = std::max(1.0f, std::min(width, height));
-            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(iconSize) || iconSize < 1.0f) continue;
-
-            const float s = iconSize / VanillaItemSize; // one atlas pixel
-            const float barX = x + 2.0f * s;
-            const float barY = y + 13.0f * s;
-
-            // Black track: 13x2 (top row + shadow row)
-            fillRectangle(context, {barX, barX + 13.0f * s, barY, barY + 2.0f * s}, {0.0f, 0.0f, 0.0f, 1.0f});
-            // Colored fill: top row only, px wide
-            if (px > 0) {
-                fillRectangle(context,
-                    {barX, barX + static_cast<float>(px) * s, barY, barY + s},
-                    {BarColorR[px] / 255.0f, BarColorG[px] / 255.0f, 0.0f, 1.0f});
-            }
-            drewBar = true;
-        }
-        if (drewBar) flushImages(context);
-    }
-}
-
-void ArmorHudModule::onFrame() {
-    if (!enabled) return;
-    ensureMinecraftFont(); // retries until the overlay accepts the font
-
-    ConfigSnapshot config = snapshotConfig();
-    std::array<bool, SlotCount> hasItems{};
-    for (std::size_t i = 0; i < SlotCount; ++i)
-        hasItems[i] = m_runtime[i].hasItem.load(std::memory_order_acquire);
-    applyGroupLayout(config, hasItems);
-    submitEditorElements(config, hasItems);
-
-    // Overlay text (stack counts + durability numbers) must only appear on the HUD screen,
-    // not in the inventory, pause menu, chat, etc. Clear anything submitted earlier and stop.
-    if (!armor_durability_status::launcher::isHudScreenOpen()) {
-        pl::modmenu::submitDrawCommands(moduleId, std::span<const pl::modmenu::DrawCommand>{});
-        return;
-    }
-
-    std::vector<pl::modmenu::DrawCommand> commands;
-    commands.reserve(SlotCount * 2);
-
-    for (std::size_t i = 0; i < SlotCount; ++i) {
-        const SlotConfig& slot = config.slots[i];
-        if (!slot.enabled) continue;
-
-        const bool hasItem = m_runtime[i].hasItem.load(std::memory_order_acquire);
-        const int damage = m_runtime[i].damage.load(std::memory_order_acquire);
-        const int maxDamage = m_runtime[i].maxDamage.load(std::memory_order_acquire);
-        // Stack count, bottom-right of the item (like the vanilla hotbar)
-        const int stackCount = m_runtime[i].count.load(std::memory_order_acquire);
-        if (hasItem && stackCount > 1) {
-            pl::modmenu::DrawCommand count;
-            count.type = pl::modmenu::DrawCommandType::Text;
-            const float countScale = currentGuiScale();
-            const float countSize = StackCountSizeGui * countScale;
-            count.x = slot.x + StackCountRightGui * countScale;
-            count.y = slot.y + StackCountBottomGui * countScale + MinecraftFontBaselineShiftEm * countSize;
-            count.w = -1.0f; // right-aligned
-            count.color = 0xFFFFFFFFu; // plain white like the vanilla count (not tinted by the durability colour)
-            count.size = countSize;
-            count.text = std::to_string(stackCount);
-            if (minecraftFontRegistered.load(std::memory_order_acquire)) count.fontId = MinecraftFontId;
-            commands.push_back(std::move(count));
-        }
-
-        if (!config.durabilityText || !slot.durability || !hasItem || maxDamage <= 0) continue;
-
-        const int safeDamage = std::clamp(damage, 0, maxDamage);
-        const int remaining = maxDamage - safeDamage;
-        const int percentage = static_cast<int>(std::lround(remaining * 100.0 / maxDamage));
-        std::string text;
-        auto append = [&](const std::string& part) {
-            if (!text.empty()) text += "  ";
-            text += part;
-        };
-        if (config.showDamage) append(std::to_string(safeDamage) + " dmg");
-        if (config.showRemaining && config.showMaxDurability) {
-            append(std::to_string(remaining) + "/" + std::to_string(maxDamage));
-        } else if (config.showRemaining) {
-            append(std::to_string(remaining));
-        } else if (config.showMaxDurability) {
-            append(std::to_string(maxDamage) + " max");
-        }
-        if (config.showPercentage) append(std::to_string(percentage) + "%");
-        if (text.empty()) continue;
-
-        pl::modmenu::DrawCommand durability;
-        durability.type = pl::modmenu::DrawCommandType::Text;
-        const float backgroundLeft = slot.x - slot.size * HotbarItemInsetX / VanillaItemSize;
-        const float backgroundTop = slot.y - slot.size * HotbarItemInsetY / VanillaItemSize;
-        const float backgroundWidth = slot.size * HotbarCellWidth / VanillaItemSize;
-        const float backgroundHeight = slot.size * HotbarCellHeight / VanillaItemSize;
-        const float verticalCenterBaseline = backgroundTop + backgroundHeight * 0.5f + config.durabilityTextSize * 0.35f;
-        if (config.durabilityTextPosition == 1) {
-            durability.x = backgroundLeft - config.durabilityTextGap;
-            durability.y = verticalCenterBaseline;
-            durability.w = -1.0f;
-        } else if (config.durabilityTextPosition == 2) {
-            durability.x = backgroundLeft + backgroundWidth * 0.5f;
-            durability.y = backgroundTop + backgroundHeight + config.durabilityTextGap + config.durabilityTextSize;
-            durability.w = -2.0f;
-        } else if (config.durabilityTextPosition == 3) {
-            // Above: centered, baseline sits textGap above the top of the tile/item
-            durability.x = backgroundLeft + backgroundWidth * 0.5f;
-            durability.y = backgroundTop - config.durabilityTextGap;
-            durability.w = -2.0f;
-        } else {
-            durability.x = backgroundLeft + backgroundWidth + config.durabilityTextGap;
-            durability.y = verticalCenterBaseline;
-            durability.w = 0.0f;
-        }
-        std::uint32_t durabilityColor = config.textColor;
-        if (config.coloredDurabilityText) {
-            // Same green -> red steps as the bar (index = filled bar pixels, at least 1)
-            const int colorIndex = remaining > 0
-                ? std::clamp(static_cast<int>(std::lround(remaining * 13.0 / maxDamage)), 1, 13)
-                : 1;
-            durabilityColor = 0xFF000000u |
-                (static_cast<std::uint32_t>(BarColorR[colorIndex]) << 16) |
-                (static_cast<std::uint32_t>(BarColorG[colorIndex]) << 8);
-        }
-        durability.color = durabilityColor;
-        durability.size = config.durabilityTextSize;
-        if (minecraftFontRegistered.load(std::memory_order_acquire)) durability.fontId = MinecraftFontId;
-        durability.text = std::move(text);
-        commands.push_back(std::move(durability));
-    }
-
-    pl::modmenu::submitDrawCommands(moduleId, commands);
+    return true;
 }
 
 void ArmorHudModule::loadConfig(const nlohmann::json& j) {
     Module::loadConfig(j);
     std::lock_guard lock(m_configMutex);
 
-    auto loadPos = [&](const char* key, float& target) {
-        if (j.contains(key)) target = std::clamp(j[key].get<float>(), 0.0f, 4000.0f);
+    auto readBool = [&](const char* key, bool& target) {
+        if (!j.contains(key)) return;
+        const auto& value = j[key];
+        if (value.is_boolean()) {
+            target = value.get<bool>();
+        } else if (value.is_number_integer()) {
+            target = value.get<int>() != 0;
+        } else if (value.is_string()) {
+            bool parsed = false;
+            if (parseBoolString(value.get<std::string>(), parsed)) target = parsed;
+        }
     };
-    auto loadFlag = [&](const char* key, bool& target) {
-        if (j.contains(key)) target = j[key].get<bool>();
+    auto readInt = [&](const char* key, int& target, int lo, int hi) {
+        if (!j.contains(key)) return;
+        const auto& value = j[key];
+        if (value.is_number_integer()) {
+            target = std::clamp(value.get<int>(), lo, hi);
+        } else if (value.is_number_float()) {
+            target = std::clamp(static_cast<int>(std::lround(value.get<double>())), lo, hi);
+        } else if (value.is_string()) {
+            int parsed = 0;
+            if (parseIntString(value.get<std::string>(), parsed)) target = std::clamp(parsed, lo, hi);
+        }
+    };
+    auto readDouble = [&](const char* key, double& target, double lo, double hi) {
+        if (!j.contains(key)) return;
+        const auto& value = j[key];
+        if (value.is_number()) {
+            target = std::clamp(value.get<double>(), lo, hi);
+        } else if (value.is_string()) {
+            double parsed = 0.0;
+            if (parseDoubleString(value.get<std::string>(), parsed)) target = std::clamp(parsed, lo, hi);
+        }
+    };
+    auto readString = [&](const char* key, std::string& target) {
+        if (!j.contains(key) || !j[key].is_string()) return false;
+        target = j[key].get<std::string>();
+        return true;
     };
 
-    loadFlag("m_helmetDurability", m_helmetDurability);
-    loadPos("hudHelmetPosX", hudHelmetPosX);
-    loadPos("hudHelmetPosY", hudHelmetPosY);
+    std::string text;
+    if (readString("style", text)) m_config.style = parseStyleValue(text, m_config.style);
+    if (readString("widgetShown", text)) m_config.widgetShown = parseWidgetShownValue(text, m_config.widgetShown);
+    if (readString("offhandSlotBehavior", text)) m_config.offhandSlotBehavior = parseOffhandBehaviorValue(text, m_config.offhandSlotBehavior);
+    if (readString("durabilityDisplay", text)) m_config.durabilityDisplay = parseDurabilityDisplayValue(text, m_config.durabilityDisplay);
+    readBool("reversed", m_config.reversed);
+    readBool("iconsShown", m_config.iconsShown);
+    readBool("offHandDurability", m_config.offHandDurability);
+    readBool("mainHandDurability", m_config.mainHandDurability);
+    if (readString("anchor", text)) m_config.anchor = parseAnchorValue(text, m_config.anchor);
+    if (readString("side", text)) m_config.side = parseSideValue(text, m_config.side);
+    if (readString("orientation", text)) m_config.orientation = parseOrientationValue(text, m_config.orientation);
+    readBool("pushBossbars", m_config.pushBossbars);
+    readBool("pushStatusEffectIcons", m_config.pushStatusEffectIcons);
+    readBool("pushSubtitles", m_config.pushSubtitles);
+    readInt("offsetX", m_config.offsetX, -1000, 1000);
+    readInt("offsetY", m_config.offsetY, -1000, 1000);
+    readBool("playBreakSound", m_config.playBreakSound);
+    readBool("warningShown", m_config.warningShown);
+    readInt("warningBobIntensity", m_config.warningBobIntensity, 0, 20);
+    readInt("minDurabilityValue", m_config.minDurabilityValue, 0, 1000);
+    readDouble("minDurabilityPercentage", m_config.minDurabilityPercentage, 0.0, 1.0);
 
-    loadFlag("m_chestplateDurability", m_chestplateDurability);
-    loadPos("hudChestplatePosX", hudChestplatePosX);
-    loadPos("hudChestplatePosY", hudChestplatePosY);
-
-    loadFlag("m_leggingsDurability", m_leggingsDurability);
-    loadPos("hudLeggingsPosX", hudLeggingsPosX);
-    loadPos("hudLeggingsPosY", hudLeggingsPosY);
-
-    loadFlag("m_bootsDurability", m_bootsDurability);
-    loadPos("hudBootsPosX", hudBootsPosX);
-    loadPos("hudBootsPosY", hudBootsPosY);
-
-    loadFlag("m_offhandDurability", m_offhandDurability);
-    loadPos("hudOffhandPosX", hudOffhandPosX);
-    loadPos("hudOffhandPosY", hudOffhandPosY);
-
-    loadFlag("m_mainhandDurability", m_mainhandDurability);
-    loadPos("hudMainhandPosX", hudMainhandPosX);
-    loadPos("hudMainhandPosY", hudMainhandPosY);
-
-    if (j.contains("m_alignHotbar")) {
-        try {
-            const auto& value = j["m_alignHotbar"];
-            if (value.is_number_integer()) {
-                m_alignHotbar = std::clamp(value.get<int>(), 0, 2);
-            } else if (value.is_string()) {
-                std::string text = value.get<std::string>();
-                const std::size_t separator = text.find(',');
-                if (separator != std::string::npos) text.resize(separator);
-                m_alignHotbar = std::clamp(std::stoi(text), 0, 2);
-            }
-        } catch (...) {
+    // Migration from the old split Armor/Hands module config keys.
+    if (!j.contains("orientation") && j.contains("m_orientation")) {
+        const auto& value = j["m_orientation"];
+        if (value.is_number_integer()) {
+            m_config.orientation = value.get<int>() == 1 ? Orientation::Horizontal : Orientation::Vertical;
+        } else if (value.is_string()) {
+            const std::string old = value.get<std::string>();
+            if (old == "1" || old == "horizontal" || old == "Horizontal") m_config.orientation = Orientation::Horizontal;
+            else if (old == "0" || old == "vertical" || old == "Vertical") m_config.orientation = Orientation::Vertical;
         }
     }
-    if (j.contains("m_durabilityText")) {
-        try {
-            const auto& value = j["m_durabilityText"];
-            if (value.is_number_integer()) {
-                m_durabilityText = std::clamp(value.get<int>(), 0, 1);
-            } else if (value.is_string()) {
-                std::string text = value.get<std::string>();
-                const std::size_t separator = text.find(',');
-                if (separator != std::string::npos) text.resize(separator);
-                m_durabilityText = std::clamp(std::stoi(text), 0, 1);
-            }
-        } catch (...) {
-        }
+    if (!j.contains("reversed")) {
+        readBool("m_reversed", m_config.reversed);
     }
-    loadFlag("m_coloredDurabilityText", m_coloredDurabilityText);
-    loadFlag("m_hotbarBackground", m_hotbarBackground);
-    if (j.contains("m_orientation")) m_orientation = j["m_orientation"].get<int>() == 1 ? 1 : 0;
-    if (j.contains("m_spacing")) m_spacing = std::clamp(j["m_spacing"].get<float>(), 0.0f, 28.0f);
-    loadFlag("m_reversed", m_reversed);
-    loadFlag("m_collapseEmpty", m_collapseEmpty);
-    if (j.contains("m_gridSize")) m_gridSize = std::clamp(j["m_gridSize"].get<float>(), 1.0f, 100.0f);
-    if (j.contains("m_gridGap")) m_gridGap = std::clamp(j["m_gridGap"].get<float>(), 0.0f, 100.0f);
-    if (j.contains("m_snapThreshold")) m_snapThreshold = std::clamp(j["m_snapThreshold"].get<float>(), 1.0f, 100.0f);
-    loadFlag("m_snapToGrid", m_snapToGrid);
-    loadFlag("m_snapToElements", m_snapToElements);
-    loadFlag("m_snapToScreenCenter", m_snapToScreenCenter);
+    if (!j.contains("anchor") && !j.contains("side") && j.contains("m_alignHotbar")) {
+        int align = 2;
+        const auto& value = j["m_alignHotbar"];
+        if (value.is_number_integer()) {
+            align = value.get<int>();
+        } else if (value.is_string()) {
+            std::string old = value.get<std::string>();
+            const auto comma = old.find(',');
+            if (comma != std::string::npos) old.resize(comma);
+            int parsed = 0;
+            if (parseIntString(old, parsed)) align = parsed;
+        }
+        m_config.anchor = Anchor::Hotbar;
+        m_config.side = (align == 2) ? Side::Right : Side::Left;
+    }
+    if (!j.contains("durabilityDisplay") && j.contains("m_durabilityText")) {
+        int oldText = 1;
+        const auto& value = j["m_durabilityText"];
+        if (value.is_number_integer()) {
+            oldText = value.get<int>();
+        } else if (value.is_string()) {
+            std::string old = value.get<std::string>();
+            const auto comma = old.find(',');
+            if (comma != std::string::npos) old.resize(comma);
+            int parsed = 0;
+            if (parseIntString(old, parsed)) oldText = parsed;
+        }
+        m_config.durabilityDisplay = (oldText != 0) ? DurabilityDisplay::Numeric : DurabilityDisplay::Bar;
+    }
+    if (!j.contains("style") && j.contains("m_hotbarBackground") && j["m_hotbarBackground"].is_boolean()) {
+        if (!j["m_hotbarBackground"].get<bool>()) m_config.style = Style::None;
+    }
+    if (!j.contains("offHandDurability")) readBool("m_offhandDurability", m_config.offHandDurability);
+    if (!j.contains("mainHandDurability")) readBool("m_mainhandDurability", m_config.mainHandDurability);
 }
 
 void ArmorHudModule::saveConfig(nlohmann::json& j) {
     Module::saveConfig(j);
     std::lock_guard lock(m_configMutex);
+    j["style"] = styleToken(m_config.style);
+    j["widgetShown"] = widgetShownToken(m_config.widgetShown);
+    j["offhandSlotBehavior"] = offhandBehaviorToken(m_config.offhandSlotBehavior);
+    j["durabilityDisplay"] = durabilityDisplayToken(m_config.durabilityDisplay);
+    j["reversed"] = m_config.reversed;
+    j["iconsShown"] = m_config.iconsShown;
+    j["offHandDurability"] = m_config.offHandDurability;
+    j["mainHandDurability"] = m_config.mainHandDurability;
+    j["anchor"] = anchorToken(m_config.anchor);
+    j["side"] = sideToken(m_config.side);
+    j["orientation"] = orientationToken(m_config.orientation);
+    j["pushBossbars"] = m_config.pushBossbars;
+    j["pushStatusEffectIcons"] = m_config.pushStatusEffectIcons;
+    j["pushSubtitles"] = m_config.pushSubtitles;
+    j["offsetX"] = m_config.offsetX;
+    j["offsetY"] = m_config.offsetY;
+    j["playBreakSound"] = m_config.playBreakSound;
+    j["warningShown"] = m_config.warningShown;
+    j["warningBobIntensity"] = m_config.warningBobIntensity;
+    j["minDurabilityValue"] = m_config.minDurabilityValue;
+    j["minDurabilityPercentage"] = m_config.minDurabilityPercentage;
+}
 
-    if (m_group == Group::Armor) {
-        j["m_helmetDurability"] = m_helmetDurability;
-        j["m_chestplateDurability"] = m_chestplateDurability;
-        j["m_leggingsDurability"] = m_leggingsDurability;
-        j["m_bootsDurability"] = m_bootsDurability;
-    } else {
-        j["m_offhandDurability"] = m_offhandDurability;
-        j["m_mainhandDurability"] = m_mainhandDurability;
+// ---------------------------------------------------------------------------
+// Native rendering (panels, icons, items, bars, warnings)
+// ---------------------------------------------------------------------------
+void ArmorHudModule::renderNative(void* context, void* client) {
+    FrameState frame;
+    if (!context || !client || !baseActorRenderContextCtor || !itemRendererRenderGuiItemNew) {
+        std::lock_guard lock(m_frameMutex);
+        m_frame = std::move(frame);
+        m_effectsPushShiftGui.store(0.0f, std::memory_order_release);
+        return;
     }
 
-    // Slot positions (the group origin is the first slot's position)
-    j["hudHelmetPosX"] = hudHelmetPosX;
-    j["hudHelmetPosY"] = hudHelmetPosY;
-    j["hudChestplatePosX"] = hudChestplatePosX;
-    j["hudChestplatePosY"] = hudChestplatePosY;
-    j["hudLeggingsPosX"] = hudLeggingsPosX;
-    j["hudLeggingsPosY"] = hudLeggingsPosY;
-    j["hudBootsPosX"] = hudBootsPosX;
-    j["hudBootsPosY"] = hudBootsPosY;
-    j["hudOffhandPosX"] = hudOffhandPosX;
-    j["hudOffhandPosY"] = hudOffhandPosY;
-    j["hudMainhandPosX"] = hudMainhandPosX;
-    j["hudMainhandPosY"] = hudMainhandPosY;
+    void* localPlayer = getLocalPlayer(client);
+    if (!localPlayer) {
+        std::lock_guard lock(m_frameMutex);
+        m_frame = std::move(frame);
+        m_effectsPushShiftGui.store(0.0f, std::memory_order_release);
+        return;
+    }
 
-    j["m_alignHotbar"] = std::to_string(m_alignHotbar) + ",Off,Left,Right";
-    j["m_durabilityText"] = std::to_string(m_durabilityText) + ",Off,On";
-    j["m_coloredDurabilityText"] = m_coloredDurabilityText;
-    j["m_hotbarBackground"] = m_hotbarBackground;
-    j["m_orientation"] = m_orientation;
-    j["m_spacing"] = m_spacing;
-    j["m_reversed"] = m_reversed;
-    j["m_collapseEmpty"] = m_collapseEmpty;
-    j["m_gridSize"] = m_gridSize;
-    j["m_gridGap"] = m_gridGap;
-    j["m_snapThreshold"] = m_snapThreshold;
-    j["m_snapToGrid"] = m_snapToGrid;
-    j["m_snapToElements"] = m_snapToElements;
-    j["m_snapToScreenCenter"] = m_snapToScreenCenter;
+    frame.hasPlayer = true;
+    const Config config = snapshotConfig();
+    const pl::modmenu::HudSurfaceSize surface = pl::modmenu::getHudSurfaceSize();
+    const RectangleArea full = getFullClippingRectangle(context);
+    const bool canRender = surface.width > 0.0f && surface.height > 0.0f && validRectangle(full);
+    const float guiWidth = full.x1 - full.x0;
+    const float guiHeight = full.y1 - full.y0;
+    float scale = 0.0f;
+    if (canRender && guiWidth > 0.0f) scale = surface.width / guiWidth;
+
+    ActorEquipmentComponent* equipment = getEquipment(localPlayer);
+    std::array<ArmorInfo, kArmorSlotCount> armor{};
+    for (std::size_t i = 0; i < kArmorSlotCount; ++i) {
+        ArmorInfo& info = armor[i];
+        info.piece = static_cast<int>(i);
+        if (equipment) {
+            void* container = equipment->armorContainer;
+            if (containerSize(container) > i) info.stack = containerStack(container, i);
+        }
+        info.item = getStackItem(info.stack);
+        info.hasItem = info.item != nullptr;
+        if (info.hasItem) {
+            info.maxDamage = std::max(0, static_cast<int>(getMaxDamage(info.stack)));
+            info.damage = info.maxDamage > 0 ? std::clamp(getStackDamage(info.stack), 0, info.maxDamage) : 0;
+            info.count = getStackCount(info.stack);
+        }
+    }
+
+    HandInfo offhand;
+    HandInfo mainHand;
+    if (equipment && containerSize(equipment->hand) >= 2) {
+        offhand.stack = containerStack(equipment->hand, 1);
+    }
+    mainHand.stack = getCarriedItem(localPlayer);
+    auto fillHand = [](HandInfo& hand) {
+        hand.item = getStackItem(hand.stack);
+        hand.hasItem = hand.item != nullptr;
+        if (hand.hasItem) {
+            hand.maxDamage = std::max(0, static_cast<int>(getMaxDamage(hand.stack)));
+            hand.damage = hand.maxDamage > 0 ? std::clamp(getStackDamage(hand.stack), 0, hand.maxDamage) : 0;
+        }
+    };
+    fillHand(offhand);
+    fillHand(mainHand);
+
+    std::array<SoundSlot, kSoundSlotCount> soundSlots{};
+    for (std::size_t i = 0; i < kArmorSlotCount; ++i) {
+        soundSlots[i] = {armor[i].hasItem, armor[i].damage, armor[i].maxDamage,
+                         reinterpret_cast<std::uintptr_t>(armor[i].item)};
+    }
+    soundSlots[4] = {mainHand.hasItem, mainHand.damage, mainHand.maxDamage,
+                     reinterpret_cast<std::uintptr_t>(mainHand.item)};
+    soundSlots[5] = {offhand.hasItem, offhand.damage, offhand.maxDamage,
+                     reinterpret_cast<std::uintptr_t>(offhand.item)};
+    frame.soundSlots = soundSlots;
+
+    if (!canRender) {
+        std::lock_guard lock(m_frameMutex);
+        m_frame = std::move(frame);
+        m_effectsPushShiftGui.store(0.0f, std::memory_order_release);
+        return;
+    }
+
+    frame.valid = true;
+    frame.originX = full.x0;
+    frame.originY = full.y0;
+    frame.scale = scale;
+
+    const HotbarGeometry hotbar = hotbarGeometry(guiWidth, guiHeight);
+    const float hudBottom = hotbar.bottom;
+    const bool anchorTop = (config.anchor == Anchor::Top || config.anchor == Anchor::TopCenter);
+    const Side extrasSide = (config.anchor == Anchor::Hotbar) ? config.side
+                                                              : (config.side == Side::Left ? Side::Right : Side::Left);
+    const bool vertical = (config.orientation == Orientation::Vertical);
+
+    auto showWarning = [&](bool hasItem, int damage, int maxDamage) {
+        return shouldShowWarning(hasItem, damage, maxDamage, config.minDurabilityPercentage, config.minDurabilityValue);
+    };
+
+    // Filter armor pieces like ArmorHudMod#getArmorItems.
+    std::vector<ArmorInfo> entries;
+    bool anyArmorPresent = false;
+    for (const auto& piece : armor) anyArmorPresent = anyArmorPresent || piece.hasItem;
+    switch (config.widgetShown) {
+        case WidgetShown::Always:
+            entries.assign(armor.begin(), armor.end());
+            break;
+        case WidgetShown::IfAnyPresent:
+            if (anyArmorPresent) entries.assign(armor.begin(), armor.end());
+            break;
+        case WidgetShown::NotEmpty:
+            for (const auto& piece : armor) if (piece.hasItem) entries.push_back(piece);
+            break;
+        case WidgetShown::DamagedPieces:
+            for (const auto& piece : armor) if (showWarning(piece.hasItem, piece.damage, piece.maxDamage)) entries.push_back(piece);
+            break;
+    }
+    if (config.reversed) std::reverse(entries.begin(), entries.end());
+
+    const bool widgetVisible = !entries.empty();
+    float widgetX = 0.0f;
+    float widgetY = 0.0f;
+    float widgetWidth = 0.0f;
+    float widgetHeight = 0.0f;
+    float effectiveBottom = 0.0f;
+
+    if (widgetVisible) {
+        const int count = static_cast<int>(entries.size());
+        const float textureWidth = kSizeGui + static_cast<float>(count - 1) * kStepGui;
+        widgetWidth = vertical ? kSizeGui : textureWidth;
+        widgetHeight = vertical ? textureWidth : kSizeGui;
+
+        float sideMultiplier = 1.0f;
+        float sideOffsetMultiplier = 0.0f;
+        if ((config.anchor == Anchor::Hotbar && config.side == Side::Left) ||
+            (config.anchor != Anchor::Hotbar && config.side == Side::Right)) {
+            sideMultiplier = -1.0f;
+            sideOffsetMultiplier = -1.0f;
+        }
+
+        // Bedrock is treated as right-handed; the attack indicator branch is not available.
+        float addedHotbarOffset = 0.0f;
+        const bool sideArmIsMainArm = (config.side == Side::Right);
+        switch (config.offhandSlotBehavior) {
+            case OffhandSlotBehavior::AlwaysIgnore:
+                addedHotbarOffset = 0.0f;
+                break;
+            case OffhandSlotBehavior::AlwaysLeaveSpace:
+                addedHotbarOffset = sideArmIsMainArm ? kAttackIndicatorOffsetGui : kOffhandOffsetGui;
+                break;
+            case OffhandSlotBehavior::Adhere:
+                if (!sideArmIsMainArm && offhand.hasItem) addedHotbarOffset = kOffhandOffsetGui;
+                break;
+        }
+
+        switch (config.anchor) {
+            case Anchor::TopCenter:
+                widgetX = (guiWidth - widgetWidth) * 0.5f + static_cast<float>(config.offsetX) * sideMultiplier;
+                break;
+            case Anchor::Top:
+            case Anchor::VertCenter:
+            case Anchor::Bottom:
+                widgetX = (config.side == Side::Left)
+                    ? static_cast<float>(config.offsetX)
+                    : guiWidth - widgetWidth - static_cast<float>(config.offsetX);
+                break;
+            case Anchor::Hotbar:
+                widgetX = guiWidth * 0.5f + (kHotbarOffsetGui + addedHotbarOffset) * sideMultiplier +
+                          widgetWidth * sideOffsetMultiplier;
+                break;
+        }
+
+        switch (config.anchor) {
+            case Anchor::Bottom:
+            case Anchor::Hotbar:
+                widgetY = hudBottom - widgetHeight - static_cast<float>(config.offsetY);
+                break;
+            case Anchor::Top:
+            case Anchor::TopCenter:
+                widgetY = static_cast<float>(config.offsetY);
+                break;
+            case Anchor::VertCenter:
+                widgetY = (guiHeight - widgetHeight) * 0.5f + static_cast<float>(config.offsetY);
+                break;
+        }
+
+        float effY = widgetY;
+        float effHeight = widgetHeight;
+        if (!vertical) {
+            float extra = 0.0f;
+            if (config.warningShown) {
+                extra += kWarningSizeGui + 2.0f + std::floor(static_cast<float>(std::max(0, config.warningBobIntensity)) / 2.0f);
+            }
+            if (config.durabilityDisplay != DurabilityDisplay::Bar) extra += kTextLineHeightGui;
+            effHeight += extra;
+            if (!anchorTop) effY -= extra;
+        }
+        effectiveBottom = effY + effHeight;
+    }
+
+    float pushShift = 0.0f;
+    if (widgetVisible && config.pushStatusEffectIcons && config.anchor == Anchor::Top && config.side == Side::Right) {
+        pushShift = effectiveBottom;
+    }
+    frame.effectsPushShift = pushShift;
+    m_effectsPushShiftGui.store(pushShift, std::memory_order_release);
+
+    const float ox = full.x0;
+    const float oy = full.y0;
+    void* screenContext = *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(context) +
+        offsets::ShulkerPreview::MinecraftUIRenderContextScreenContext);
+    ScopedShaderColor shaderColor(screenContext);
+
+    struct ItemDraw {
+        void* stack;
+        void* item;
+        float xGui;
+        float yGui;
+        unsigned int animationFrame;
+    };
+    struct BarDraw {
+        float xGui;
+        float yGui;
+        int width;
+        Rgb color;
+    };
+    struct WarningDraw {
+        float xGui;
+        float yGui;
+    };
+    std::vector<ItemDraw> itemDraws;
+    std::vector<BarDraw> barDraws;
+    std::vector<WarningDraw> warningDraws;
+    itemDraws.reserve(entries.size());
+
+    // Draw the panel and empty-slot icons first (behind items).
+    bool drewBackgroundRects = false;
+    if (widgetVisible) {
+        if (config.style != Style::None) {
+            drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight,
+                      static_cast<int>(config.style), vertical, static_cast<int>(entries.size()));
+            drewBackgroundRects = true;
+        }
+        const bool drawEmptySlots = config.iconsShown &&
+            (config.widgetShown == WidgetShown::Always || config.widgetShown == WidgetShown::IfAnyPresent);
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const ArmorInfo& entry = entries[i];
+            const float slotX = widgetX + (vertical ? 0.0f : kStepGui * static_cast<float>(i));
+            const float slotY = widgetY + (vertical ? kStepGui * static_cast<float>(i) : 0.0f);
+            if (drawEmptySlots && !entry.hasItem) {
+                drawEmptyArmorIcon(context, ox + slotX + kItemInsetGui, oy + slotY + kItemInsetGui, entry.piece);
+                drewBackgroundRects = true;
+            }
+        }
+    }
+    if (drewBackgroundRects) flushImages(context);
+
+    // Plan / draw armor slot contents and build overlay text specs.
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const ArmorInfo& entry = entries[i];
+        const float slotX = widgetX + (vertical ? 0.0f : kStepGui * static_cast<float>(i));
+        const float slotY = widgetY + (vertical ? kStepGui * static_cast<float>(i) : 0.0f);
+        const float itemX = slotX + kItemInsetGui;
+        const float itemY = slotY + kItemInsetGui;
+
+        if (entry.hasItem) {
+            if (itemRendererRenderGuiItemNew && itemStackBaseGetRawNameId) {
+                itemDraws.push_back({entry.stack, entry.item, itemX, itemY,
+                                     getItemAnimationFrame(entry.item, localPlayer, entry.stack)});
+            }
+            if (entry.count > 1) {
+                TextSpec countText;
+                countText.text = std::to_string(entry.count);
+                countText.xGui = itemX + kStackCountRightGui;
+                countText.yTopGui = itemY + (kStackCountBottomGui - kTextInkHeightGui);
+                countText.align = -1;
+                countText.color = 0xFFFFFFFFu;
+                frame.texts.push_back(std::move(countText));
+            }
+            if (entry.maxDamage > 0 && entry.damage > 0) {
+                barDraws.push_back({itemX + 2.0f, itemY + 13.0f,
+                                    barWidthPixels(entry.damage, entry.maxDamage),
+                                    barColorRgb(entry.damage, entry.maxDamage)});
+            }
+        }
+
+        float x = slotX;
+        float y = slotY;
+        if (anchorTop && !vertical) {
+            y += kSizeGui;
+        } else if (extrasSide == Side::Right && vertical) {
+            x += kSizeGui;
+        }
+
+        if (config.durabilityDisplay != DurabilityDisplay::Bar && entry.hasItem && entry.maxDamage > 0) {
+            const std::string dura = durabilityText(static_cast<int>(config.durabilityDisplay), entry.damage, entry.maxDamage);
+            const std::uint32_t color = argbOpaque(barColorRgb(entry.damage, entry.maxDamage));
+            if (!vertical) {
+                if (!anchorTop) y -= kTextLineHeightGui;
+                if (!dura.empty()) {
+                    TextSpec spec;
+                    spec.text = dura;
+                    spec.xGui = x + kSizeGui * 0.5f;
+                    spec.yTopGui = y;
+                    spec.align = -2;
+                    spec.color = color;
+                    frame.texts.push_back(std::move(spec));
+                }
+                if (anchorTop) y += kTextLineHeightGui;
+            } else {
+                const float textWidth = 6.0f * static_cast<float>(dura.size()) + 2.0f;
+                constexpr float textY = 6.0f;
+                if (extrasSide == Side::Left) x -= textWidth;
+                if (!dura.empty()) {
+                    TextSpec spec;
+                    spec.text = dura;
+                    spec.xGui = x + 1.0f;
+                    spec.yTopGui = y + textY;
+                    spec.align = 0;
+                    spec.color = color;
+                    frame.texts.push_back(std::move(spec));
+                }
+                if (extrasSide == Side::Right) x += textWidth;
+            }
+        }
+
+        if (config.warningShown && showWarning(entry.hasItem, entry.damage, entry.maxDamage)) {
+            const int intensity = std::max(0, config.warningBobIntensity);
+            if (intensity != 0) y += static_cast<float>(randomBobOffset(intensity));
+            if (!vertical) {
+                if (!anchorTop) y -= kWarningSizeGui + 2.0f;
+                const float warnX = x + (kSizeGui - kWarningSizeGui) * 0.5f;
+                warningDraws.push_back({warnX, y + 1.0f});
+            } else {
+                if (extrasSide == Side::Left) x -= kWarningSizeGui + 2.0f;
+                const float warnY = y + (kSizeGui - kWarningSizeGui) * 0.5f;
+                warningDraws.push_back({x + 1.0f, warnY});
+            }
+        }
+    }
+
+    // Off-hand durability text + warning (right-handed layout).
+    if (offhand.hasItem && offhand.maxDamage > 0 && config.offHandDurability) {
+        const float offX = hotbar.left - kOffhandOffsetGui;
+        float offY = hudBottom - kSizeGui;
+        if (config.durabilityDisplay != DurabilityDisplay::Bar) {
+            const std::string dura = durabilityText(static_cast<int>(config.durabilityDisplay), offhand.damage, offhand.maxDamage);
+            offY -= kTextLineHeightGui;
+            if (!dura.empty()) {
+                TextSpec spec;
+                spec.text = dura;
+                spec.xGui = offX + kSizeGui * 0.5f;
+                spec.yTopGui = offY;
+                spec.align = -2;
+                spec.color = argbOpaque(barColorRgb(offhand.damage, offhand.maxDamage));
+                frame.texts.push_back(std::move(spec));
+            }
+        }
+        if (config.warningShown && showWarning(offhand.hasItem, offhand.damage, offhand.maxDamage)) {
+            const int intensity = std::max(0, config.warningBobIntensity);
+            if (intensity != 0) offY += static_cast<float>(randomBobOffset(intensity));
+            offY -= kWarningSizeGui + 2.0f;
+            const float warnX = offX + (kSizeGui - kWarningSizeGui) * 0.5f;
+            warningDraws.push_back({warnX, offY + 1.0f});
+        }
+    }
+
+    // Main-hand durability text with outline (no warning icon, like uku).
+    if (mainHand.hasItem && mainHand.maxDamage > 0 && config.mainHandDurability &&
+        config.durabilityDisplay != DurabilityDisplay::Bar) {
+        const int selectedSlot = getSelectedHotbarSlot(localPlayer);
+        const float centerX = hotbar.left + static_cast<float>(selectedSlot) * kStepGui + 11.0f;
+        const float topY = hudBottom - kSizeGui - 1.0f;
+        const std::string dura = durabilityText(static_cast<int>(config.durabilityDisplay), mainHand.damage, mainHand.maxDamage);
+        if (!dura.empty()) {
+            const std::uint32_t color = argbOpaque(barColorRgb(mainHand.damage, mainHand.maxDamage));
+            auto addText = [&](float dx, float dy, std::uint32_t textColor) {
+                TextSpec spec;
+                spec.text = dura;
+                spec.xGui = centerX + dx;
+                spec.yTopGui = topY + dy;
+                spec.align = -2;
+                spec.color = textColor;
+                frame.texts.push_back(std::move(spec));
+            };
+            addText(1.0f, 0.0f, 0xFF000000u);
+            addText(-1.0f, 0.0f, 0xFF000000u);
+            addText(0.0f, 1.0f, 0xFF000000u);
+            addText(0.0f, -1.0f, 0xFF000000u);
+            addText(0.0f, 0.0f, color);
+        }
+    }
+
+    // Draw item icons (with leather/firework opacity pass and enchant glint pass).
+    alignas(16) std::byte baseActorRenderContext[offsets::ShulkerPreview::BaseActorRenderContextStorageSize]{};
+    if (!itemDraws.empty() && screenContext && itemStackBaseGetRawNameId) {
+        void* game = getMinecraftGame(client);
+        void* itemRenderer = nullptr;
+        if (game) {
+            baseActorRenderContextCtor(baseActorRenderContext, screenContext, client, game);
+            itemRenderer = *reinterpret_cast<void**>(baseActorRenderContext + offsets::ShulkerPreview::BaseActorRenderContextItemRenderer);
+        }
+        if (itemRenderer) {
+            bool renderedTexturePass = false;
+            setHudOpacity(context, 90.0f);
+            for (const auto& draw : itemDraws) {
+                if (!needsTextureOpacityPass(draw.stack)) continue;
+                itemRendererRenderGuiItemNew(
+                    itemRenderer, baseActorRenderContext, draw.stack, draw.animationFrame,
+                    0, 0, ox + draw.xGui, oy + draw.yGui, 1.0f, 20.0f, 1.0f);
+                renderedTexturePass = true;
+            }
+            if (renderedTexturePass) flushImages(context);
+            setHudOpacity(context, 1.0f);
+
+            bool renderedAny = false;
+            for (const auto& draw : itemDraws) {
+                itemRendererRenderGuiItemNew(
+                    itemRenderer, baseActorRenderContext, draw.stack, draw.animationFrame,
+                    0, 0, ox + draw.xGui, oy + draw.yGui, 1.0f, 1.0f, 1.0f);
+                if (isStackEnchanted(draw.stack)) {
+                    itemRendererRenderGuiItemNew(
+                        itemRenderer, baseActorRenderContext, draw.stack, draw.animationFrame,
+                        1, 0, ox + draw.xGui, oy + draw.yGui, 1.0f, 1.0f, 1.0f);
+                }
+                renderedAny = true;
+            }
+            if (renderedAny) flushImages(context);
+            destroyBaseActorRenderContext(baseActorRenderContext);
+        }
+    }
+
+    // Vanilla-style durability bars (13x2 black track at item +2,+13; colored 13x1 fill).
+    for (const auto& bar : barDraws) {
+        const float bx = ox + bar.xGui;
+        const float by = oy + bar.yGui;
+        fillRectangle(context, {bx, bx + 13.0f, by, by + 2.0f}, {0.0f, 0.0f, 0.0f, 1.0f});
+        if (bar.width > 0) {
+            fillRectangle(context, {bx, bx + static_cast<float>(bar.width), by, by + 1.0f},
+                          colorFromRgb(bar.color, 1.0f));
+        }
+    }
+
+    // Warning icons on top of everything native.
+    for (const auto& warning : warningDraws) {
+        drawWarningIcon(context, ox + warning.xGui, oy + warning.yGui);
+    }
+    if (!barDraws.empty() || !warningDraws.empty()) flushImages(context);
+
+    {
+        std::lock_guard lock(m_frameMutex);
+        m_frame = std::move(frame);
+    }
+}
+
+void ArmorHudModule::maybePlayWarningSound(const Config& config, const FrameState& frame) {
+    // uku updates its lastStacks only while Play Breaking Sound is enabled.
+    if (!config.playBreakSound || !frame.hasPlayer) return;
+    using namespace std::chrono;
+    const std::int64_t now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+    std::int64_t last = m_lastSoundPollMs.load(std::memory_order_acquire);
+    if (now - last < 50) return;
+    if (!m_lastSoundPollMs.compare_exchange_strong(last, now, std::memory_order_acq_rel)) return;
+
+    for (std::size_t i = 0; i < kSoundSlotCount; ++i) {
+        const SoundSlot previous = m_lastSoundSlots[i];
+        const SoundSlot current = frame.soundSlots[i];
+        m_lastSoundSlots[i] = current;
+        if (previous.damage == current.damage) continue;
+        if (!shouldShowWarning(current.hasItem, current.damage, current.maxDamage,
+                               config.minDurabilityPercentage, config.minDurabilityValue)) {
+            continue;
+        }
+        const bool isArmor = i < kArmorSlotCount;
+        const bool isMainHand = (i == 4);
+        const bool isOffHand = (i == 5);
+        const bool mainHandDifferentItem = isMainHand && previous.item != current.item;
+        const bool allowedByConfig = isArmor ||
+            (isMainHand && config.mainHandDurability) ||
+            (isOffHand && config.offHandDurability);
+        if (!mainHandDifferentItem && allowedByConfig) {
+            armor_durability_status::hud::playWarningSound();
+            break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Overlay text (single submission per frame)
+// ---------------------------------------------------------------------------
+void ArmorHudModule::onFrame() {
+    if (!enabled) return;
+    ensureMinecraftFont();
+
+    if (!armor_durability_status::launcher::isHudScreenOpen()) {
+        pl::modmenu::submitDrawCommands(moduleId, std::span<const pl::modmenu::DrawCommand>{});
+        return;
+    }
+
+    const Config config = snapshotConfig();
+    FrameState frame;
+    {
+        std::lock_guard lock(m_frameMutex);
+        frame = m_frame;
+    }
+
+    maybePlayWarningSound(config, frame);
+
+    if (!frame.valid || frame.scale <= 0.0f) {
+        pl::modmenu::submitDrawCommands(moduleId, std::span<const pl::modmenu::DrawCommand>{});
+        return;
+    }
+
+    const float scale = frame.scale;
+    const float fontSize = kTextSizeGui * scale;
+    const bool fontReady = minecraftFontRegistered.load(std::memory_order_acquire);
+    std::vector<pl::modmenu::DrawCommand> commands;
+    commands.reserve(frame.texts.size());
+    for (const auto& spec : frame.texts) {
+        if (spec.text.empty()) continue;
+        pl::modmenu::DrawCommand command;
+        command.type = pl::modmenu::DrawCommandType::Text;
+        command.text = spec.text;
+        command.size = fontSize;
+        command.x = (frame.originX + spec.xGui) * scale;
+        command.y = (frame.originY + spec.yTopGui + kTextTopToBaselineGui) * scale;
+        command.w = static_cast<float>(spec.align);
+        command.color = spec.color;
+        if (fontReady) command.fontId = kMinecraftFontId;
+        commands.push_back(std::move(command));
+    }
+    pl::modmenu::submitDrawCommands(moduleId, commands);
 }

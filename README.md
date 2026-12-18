@@ -1,8 +1,73 @@
-## Event's Armor hud | Beta
- A simple Armor hud native mod for Minecraft bedrock edition that shows the armor and the durability of your armor that you are wearing in the hud screen, In Default config the armor is placed on hotbar slot textures next to the hotbar similar to how the offhand slot is placed.
+# Armor HUD for Minecraft Bedrock
 
-Additionally this mod also adds a offhand slot (temporary) and mainhand slot that displays the items held in both hands.
+A native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, target 1.26.70.X) that mirrors the options, defaults and look of [uku3lig/armor-hud](https://github.com/uku3lig/armor-hud).
 
-This mod supports custom enchant glint, armor trims, coloured leather armor and also custom armor and items (This includes any item placed on your armor slots using commands).
+- One **Armor HUD** module with the same three option tabs as uku: **Style**, **Position** and **Warning**.
+- Four armor slots in a single widget with vanilla-style item rendering (enchant glint, armor trims, dyed leather and custom armor/items).
+- Vanilla durability bars on armor pieces, plus Bar / Numeric / Percentage durability display.
+- Off-hand durability text and low-durability warning; optional main-hand durability text with an outline above the selected hotbar slot.
+- Warning icon with configurable bobbing, configurable durability thresholds and a code-generated breaking sound.
+- Fully code-drawn art: panel backgrounds (Hotbar, Rounded Corners, Rounded, None), empty armor-slot icons, the 8x8 warning icon and durability bars are all drawn from C++ pixel data with `fillRectangle`. No resource pack, no texture atlas and no external texture files are used.
+- Handles existing config files from the old split `Armor` / `Hands` modules automatically.
 
-This mod is made and maintained by EventcoreMc. 
+## Options (defaults match uku3lig/armor-hud)
+
+**Style**
+
+| Option | Default | Values |
+|---|---|---|
+| Enabled | On | On / Off |
+| Style | Hotbar | Hotbar, Rounded Corners, Rounded, None |
+| Show Widget | Not Empty | Always, If Any Present, Not Empty, Damaged Pieces |
+| Offhand Slot | Adhere | Always Ignore, Adhere, Always Leave Space |
+| Durability Display | Bar | Bar, Numeric, Percentage |
+| Reversed | Off | On / Off |
+| Show Icons | On | On / Off |
+| Show Offhand Durability | On | On / Off |
+| Show Main Hand Durability | Off | On / Off |
+| Toggle Armor Hud | Unbound | Keybind |
+
+**Position**
+
+| Option | Default | Values |
+|---|---|---|
+| Anchor | Hotbar | Top Center, Top, Vertical Center, Bottom, Hotbar |
+| Side | Left | Left, Right |
+| Orientation | Horizontal | Horizontal, Vertical |
+| Push Bossbars | On | On / Off |
+| Push Effect Icons | On | On / Off |
+| Push Subtitles | On | On / Off |
+| X Offset | 0 | -1000..1000 |
+| Y Offset | 0 | -1000..1000 |
+
+**Warning**
+
+| Option | Default | Values |
+|---|---|---|
+| Play Breaking Sound | On | On / Off |
+| Show Warning | On | On / Off |
+| Icon Bob Intensity | 3 | 0..20 |
+| Min Durability | 20 | 0..1000 |
+| Min Durability | 0.1 | 0..1 (fraction; 0.1 = 10%) |
+
+## Bedrock notes
+
+- The widget is anchored to Bedrock's touch hotbar geometry (9 slots + `...` button, 203 x 22 GUI units) while preserving uku's spacing and offsets relative to the hotbar.
+- Bedrock does not expose the same UI hooks as Java for `Push Bossbars` and `Push Subtitles`; those two options are saved, but currently have no effect on Bedrock. `Push Effect Icons` is implemented as a best-effort shift of the status effect icon control when anchored Top / Right and needs on-device confirmation.
+- Main-arm layout assumes right-handed (Bedrock default).
+- Spectator / HUD-hidden checks are not available through the Bedrock APIs used here; the HUD is shown only on the HUD screen, not in the inventory, pause menu or chat.
+- The breaking sound is generated in code and played through OpenSL ES. It does not use the Java mod's OGG file.
+
+## Build
+
+```sh
+xmake f -y -p android -a arm64-v8a -m release --ndk=<ndk-path>
+xmake -y
+```
+
+The build produces `build/android/arm64-v8a/release/ArmorDurabilityStatus.mcmod` (and `libArmorDurabilityStatus.so`).
+
+## Credits
+
+- Option set, layout logic, defaults and warning icon pixel art are based on [uku3lig/armor-hud](https://github.com/uku3lig/armor-hud) (MIT).
+- Maintained by EventCoreMc.
