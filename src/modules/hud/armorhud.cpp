@@ -1356,7 +1356,7 @@ void ArmorHudModule::onMenuRegistered() {
 
     // Background tab.
     addToggle("enabled", "Enabled", "style", true, enabledNow);
-    addChoice("style", "Background", "style", "hotbar", styleToken(cfg.style),
+    addChoice("style", "Background", "style", "none", styleToken(cfg.style),
               {{"hotbar", "Hotbar"}, {"rounded_corners", "Offhand Slot"}, {"none", "None"}});
     addToggle("widgetShown", "Collapsing slots", "style", true, cfg.widgetShown == WidgetShown::NotEmpty,
               "On shows only slots with armor pieces, off shows all slots");
@@ -1620,6 +1620,9 @@ void ArmorHudModule::loadConfig(const nlohmann::json& j) {
     }
     if (!j.contains("offHandDurability")) readBool("m_offhandDurability", m_config.offHandDurability);
     if (!j.contains("mainHandDurability")) readBool("m_mainhandDurability", m_config.mainHandDurability);
+
+    // Slot background is turned off for now; existing configs start with no background.
+    m_config.style = Style::None;
 }
 
 void ArmorHudModule::saveConfig(nlohmann::json& j) {

@@ -40,7 +40,7 @@ public:
 
 private:
     struct Config {
-        Style style = Style::Hotbar;
+        Style style = Style::None;
         WidgetShown widgetShown = WidgetShown::NotEmpty;
         OffhandSlotBehavior offhandSlotBehavior = OffhandSlotBehavior::Adhere;
         DurabilityDisplay durabilityDisplay = DurabilityDisplay::Bar;
