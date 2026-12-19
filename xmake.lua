@@ -43,7 +43,7 @@ target("ArmorDurabilityStatus")
         add_cxxflags("-fno-rtti")
         add_shflags("-Wl,--gc-sections", "-Wl,--hash-style=gnu", "-Wl,-z,max-page-size=16384",
                     "-Wl,-soname,libArmorDurabilityStatus.so")
-        add_links("android", "log", "EGL", "GLESv3", "GLESv2", "OpenSLES")
+        add_links("android", "log", "EGL", "GLESv3", "GLESv2")
     end
 
     after_build(function (target)

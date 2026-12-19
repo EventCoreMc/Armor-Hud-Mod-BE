@@ -1,5 +1,4 @@
 #include "armorhud.hpp"
-#include "UkuHudSound.hpp"
 
 #include "core/GameHooks.hpp"
 #include "core/UiRenderPass.hpp"
@@ -57,13 +56,14 @@ constexpr std::array<const char*, 4> kHotbarPiecePaths{
 };
 constexpr const char* kHotbarStartCapPath = "textures/ui/hotbar_start_cap";
 constexpr const char* kHotbarEndCapPath = "textures/ui/hotbar_end_cap";
-constexpr float kHotbarSlotAlpha = 186.0f / 255.0f;
-constexpr float kHotbarCapAlpha = 0.65f;
+// Lower alpha multiplies the hotbar texture's own transparency so the slots are
+// more see-through, like the vanilla Minecraft hotbar.
+constexpr float kHotbarSlotAlpha = 140.0f / 255.0f;
+constexpr float kHotbarCapAlpha = 0.55f;
 constexpr float kHotbarTileWidth = 20.0f;
 constexpr float kHotbarTileHeight = 22.0f;
-// Rounded styles trim the outer rows of the hotbar tiles with UV slices.
-constexpr int kHotbarCornerRadius = 5;  // Rounded Corners
-constexpr int kHotbarRoundedRadius = 6; // Rounded
+// The Offhand Slot style trims the outer rows of the hotbar tiles with UV slices.
+constexpr int kHotbarCornerRadius = 5;
 constexpr const char* kArmorSlotOverlayPath = "textures/ui/armors_slot_overlay";
 constexpr std::size_t kArmorSlotOverlayFrames = 4;
 constexpr const char* kWarningImageId = "armor_durability_status.warn";
@@ -85,7 +85,6 @@ constexpr float kHotbarGapGui = 7.0f; // gap between hotbar edge and HUD/offhand
 constexpr float kHotbarOffsetGui = kHotbarWidthGui * 0.5f + kHotbarGapGui;
 
 constexpr std::size_t kArmorSlotCount = 4;
-constexpr std::size_t kSoundSlotCount = 6;
 constexpr std::size_t kFillingContainerItemsOffset = armor_durability_status::sdk::offsets::Inventory::FillingContainerItems;
 constexpr std::size_t kItemStackSize = armor_durability_status::sdk::offsets::Inventory::ItemStackSize;
 constexpr std::size_t kMaxContainerSlots = 64;
@@ -285,8 +284,7 @@ bool isSliderConfigKey(std::string_view key) {
 ArmorHudModule::Style parseStyleValue(std::string_view value, ArmorHudModule::Style fallback) {
     value = trimView(value);
     if (value == "hotbar") return ArmorHudModule::Style::Hotbar;
-    if (value == "rounded_corners") return ArmorHudModule::Style::RoundedCorners;
-    if (value == "rounded") return ArmorHudModule::Style::Rounded;
+    if (value == "rounded_corners" || value == "rounded") return ArmorHudModule::Style::RoundedCorners;
     if (value == "none") return ArmorHudModule::Style::None;
     return fallback;
 }
@@ -294,26 +292,26 @@ const char* styleToken(ArmorHudModule::Style value) {
     switch (value) {
         case ArmorHudModule::Style::Hotbar: return "hotbar";
         case ArmorHudModule::Style::RoundedCorners: return "rounded_corners";
-        case ArmorHudModule::Style::Rounded: return "rounded";
         case ArmorHudModule::Style::None: return "none";
     }
     return "hotbar";
 }
 
+// Collapsing slots toggle: on (true) = Not Empty, off (false) = Always.
+// Old string values are still accepted so existing config files keep working.
 ArmorHudModule::WidgetShown parseWidgetShownValue(std::string_view value, ArmorHudModule::WidgetShown fallback) {
     value = trimView(value);
-    if (value == "always") return ArmorHudModule::WidgetShown::Always;
-    if (value == "if_any_present") return ArmorHudModule::WidgetShown::IfAnyPresent;
-    if (value == "not_empty") return ArmorHudModule::WidgetShown::NotEmpty;
-    if (value == "damaged_pieces") return ArmorHudModule::WidgetShown::DamagedPieces;
+    if (value == "always" || value == "false" || value == "0") return ArmorHudModule::WidgetShown::Always;
+    if (value == "not_empty" || value == "if_any_present" || value == "damaged_pieces" ||
+        value == "true" || value == "1") {
+        return ArmorHudModule::WidgetShown::NotEmpty;
+    }
     return fallback;
 }
 const char* widgetShownToken(ArmorHudModule::WidgetShown value) {
     switch (value) {
         case ArmorHudModule::WidgetShown::Always: return "always";
-        case ArmorHudModule::WidgetShown::IfAnyPresent: return "if_any_present";
         case ArmorHudModule::WidgetShown::NotEmpty: return "not_empty";
-        case ArmorHudModule::WidgetShown::DamagedPieces: return "damaged_pieces";
     }
     return "not_empty";
 }
@@ -714,18 +712,17 @@ int getSelectedHotbarSlot(void* player) {
 // ---------------------------------------------------------------------------
 
 // Fallback panel used only if the built-in hotbar textures are missing.
-// style: 0 = Hotbar fallback, 1 = Rounded Corners, 2 = Rounded.
-void drawPanel(void* context, float nx, float ny, float widthGui, float heightGui, int style, bool vertical, int count) {
+void drawPanel(void* context, float nx, float ny, float widthGui, float heightGui, bool vertical, int count) {
     if (widthGui <= 1.0f || heightGui <= 1.0f) return;
     const int iw = std::max(2, static_cast<int>(std::lround(widthGui)));
     const int ih = std::max(2, static_cast<int>(std::lround(heightGui)));
-    const int radius = (style == 2) ? 4 : 3;
-    const bool dividers = (style == 0 || style == 1);
-    const Color border = {0.0f, 0.0f, 0.0f, 0.84f};
-    const Color fill = (style == 2) ? Color{0.055f, 0.055f, 0.055f, 0.62f} : Color{0.045f, 0.045f, 0.045f, 0.58f};
-    const Color highlight = {1.0f, 1.0f, 1.0f, 0.08f};
-    const Color innerShadow = {0.0f, 0.0f, 0.0f, 0.24f};
-    const Color divider = {0.0f, 0.0f, 0.0f, 0.34f};
+    const int radius = 3;
+    const bool dividers = true;
+    const Color border = {0.0f, 0.0f, 0.0f, 0.68f};
+    const Color fill = {0.03f, 0.03f, 0.03f, 0.42f};
+    const Color highlight = {1.0f, 1.0f, 1.0f, 0.06f};
+    const Color innerShadow = {0.0f, 0.0f, 0.0f, 0.16f};
+    const Color divider = {0.0f, 0.0f, 0.0f, 0.26f};
 
     const int r = std::min(radius, std::min(iw / 2, ih / 2));
     auto rect = [&](float x0, float y0, float x1, float y1, const Color& color) {
@@ -839,77 +836,7 @@ bool getHotbarTile(void* context, int cell, ClientTexture& out) {
     return true;
 }
 
-// Rounded style: one continuous rounded bar made from the hotbar slot texture.
-// The outer rows of the left/right caps are trimmed with UV slices so the corners are
-// rounded; the middle is one stretched band. One texture, one flush.
-bool drawRoundedHotbarStrip(void* context, float ox, float oy, float x0, float y0, int count, bool vertical) {
-    if (count <= 0) return false;
-    TexturePtr tex = getTexture(context, ResourceLocation(kHotbarTexturePath));
-    if (!tex.clientTexture) return false;
-    const ClientTexture clientTex = tex.getClientTexture();
-    constexpr int radius = kHotbarRoundedRadius;
-    constexpr int cap = 8;
-    constexpr int trimRows = radius - 1;
-    const float ax = ox + x0;
-    const float ay = oy + y0;
-    const float tw = kHotbarTileWidth;
-    const float th = kHotbarTileHeight;
-
-    if (!vertical) {
-        const float w = kStepGui * static_cast<float>(count);
-        // Middle band (stretched horizontally across the strip).
-        drawHotbarSlice(context, clientTex, ax + cap, ay, w - 2.0f * cap, th,
-                        cap, 0.0f, tw - 2.0f * cap, th);
-        for (int y = 0; y < trimRows; ++y) {
-            const float inset = static_cast<float>(trimRows - y);
-            const float sy = static_cast<float>(y);
-            const float syB = th - 1.0f - sy;
-            // Left cap: trim the top-left and bottom-left corners.
-            drawHotbarSlice(context, clientTex, ax + inset, ay + sy, cap - inset, 1.0f,
-                            inset, sy, cap - inset, 1.0f);
-            drawHotbarSlice(context, clientTex, ax + inset, ay + syB, cap - inset, 1.0f,
-                            inset, syB, cap - inset, 1.0f);
-            // Right cap: trim the top-right and bottom-right corners.
-            drawHotbarSlice(context, clientTex, ax + w - cap, ay + sy, cap - inset, 1.0f,
-                            tw - cap, sy, cap - inset, 1.0f);
-            drawHotbarSlice(context, clientTex, ax + w - cap, ay + syB, cap - inset, 1.0f,
-                            tw - cap, syB, cap - inset, 1.0f);
-        }
-        const float bodyY = static_cast<float>(trimRows);
-        const float bodyH = th - 2.0f * static_cast<float>(trimRows);
-        drawHotbarSlice(context, clientTex, ax, ay + bodyY, cap, bodyH,
-                        0.0f, bodyY, cap, bodyH);
-        drawHotbarSlice(context, clientTex, ax + w - cap, ay + bodyY, cap, bodyH,
-                        tw - cap, bodyY, cap, bodyH);
-    } else {
-        const float h = kVerticalStepGui * static_cast<float>(count);
-        for (int y = 0; y < trimRows; ++y) {
-            const float inset = static_cast<float>(trimRows - y);
-            const float sy = static_cast<float>(y);
-            const float syB = th - 1.0f - sy;
-            const float dyB = ay + h - 1.0f - sy;
-            drawHotbarSlice(context, clientTex, ax + inset, ay + sy, tw - 2.0f * inset, 1.0f,
-                            inset, sy, tw - 2.0f * inset, 1.0f);
-            drawHotbarSlice(context, clientTex, ax + inset, dyB, tw - 2.0f * inset, 1.0f,
-                            inset, syB, tw - 2.0f * inset, 1.0f);
-        }
-        const float topFullY = static_cast<float>(trimRows);
-        const float capFullH = static_cast<float>(cap - trimRows);
-        drawHotbarSlice(context, clientTex, ax, ay + topFullY, tw, capFullH,
-                        0.0f, topFullY, tw, capFullH);
-        const float midSrcY = static_cast<float>(cap);
-        const float midSrcH = th - 2.0f * static_cast<float>(cap);
-        drawHotbarSlice(context, clientTex, ax, ay + cap, tw, h - 2.0f * cap,
-                        0.0f, midSrcY, tw, midSrcH);
-        const float bottomFullSrcY = th - static_cast<float>(cap);
-        drawHotbarSlice(context, clientTex, ax, ay + h - cap, tw, capFullH,
-                        0.0f, bottomFullSrcY, tw, capFullH);
-    }
-    flushImages(context, kHotbarSlotAlpha);
-    return true;
-}
-
-// Rounded Corners style: the old per-cell hotbar tiles with rounded outer corners.
+// Offhand Slot style: the old per-cell hotbar tiles with rounded outer corners.
 // Only the first and last cells are trimmed; middle cells stay full hotbar slots.
 bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, float y0, int count, bool vertical) {
     if (count <= 0) return false;
@@ -1253,9 +1180,9 @@ void ArmorHudModule::onMenuRegistered() {
 
     ConfigSchemaBuilder schema;
     schema.defaultCategory("style")
-        .category("style", "Style", "Appearance, visibility and durability display")
+        .category("style", "Background", "Appearance, visibility and durability display")
         .category("position", "Position", "Where the armor HUD sits on screen")
-        .category("warning", "Warning", "Low durability warning and breaking sound");
+        .category("warning", "Warning", "Low durability warning");
 
     auto makeNode = [&](const char* key, const char* title, const char* category, ConfigControlTypeV2 type,
                         const char* description = "") {
@@ -1297,13 +1224,12 @@ void ArmorHudModule::onMenuRegistered() {
         addNode(std::move(node), std::to_string(defaultValue), std::to_string(currentValue));
     };
 
-    // Style tab (same order and labels as uku's StyleTab).
+    // Background tab.
     addToggle("enabled", "Enabled", "style", true, enabledNow);
-    addChoice("style", "Style", "style", "hotbar", styleToken(cfg.style),
-              {{"hotbar", "Hotbar"}, {"rounded_corners", "Rounded Corners"}, {"rounded", "Rounded"}, {"none", "None"}});
-    addChoice("widgetShown", "Show Widget", "style", "not_empty", widgetShownToken(cfg.widgetShown),
-              {{"always", "Always"}, {"if_any_present", "If Any Present"}, {"not_empty", "Not Empty"}, {"damaged_pieces", "Damaged Pieces"}},
-              "Which armor pieces keep the widget visible");
+    addChoice("style", "Background", "style", "hotbar", styleToken(cfg.style),
+              {{"hotbar", "Hotbar"}, {"rounded_corners", "Offhand Slot"}, {"none", "None"}});
+    addToggle("widgetShown", "Collapsing slots", "style", true, cfg.widgetShown == WidgetShown::NotEmpty,
+              "On shows only slots with armor pieces, off shows all slots");
     addChoice("offhandSlotBehavior", "Offhand Slot", "style", "adhere", offhandBehaviorToken(cfg.offhandSlotBehavior),
               {{"always_ignore", "Always Ignore"}, {"adhere", "Adhere"}, {"always_leave_space", "Always Leave Space"}},
               "Reserve hotbar space for the offhand slot");
@@ -1329,7 +1255,6 @@ void ArmorHudModule::onMenuRegistered() {
     addIntSlider("offsetY", "Y Offset", "position", -1000, 1000, 0, cfg.offsetY);
 
     // Warning tab.
-    addToggle("playBreakSound", "Play Breaking Sound", "warning", true, cfg.playBreakSound);
     addToggle("warningShown", "Show Warning", "warning", true, cfg.warningShown);
     addIntSlider("warningBobIntensity", "Icon Bob Intensity", "warning", 0, 20, 3, cfg.warningBobIntensity);
     addIntSlider("minDurabilityValue", "Min Durability", "warning", 0, 1000, 20, cfg.minDurabilityValue);
@@ -1410,8 +1335,6 @@ bool ArmorHudModule::onMenuConfigChanged(std::string_view key, std::string_view 
             updateInt(m_config.offsetX, -1000, 1000);
         } else if (key == "offsetY") {
             updateInt(m_config.offsetY, -1000, 1000);
-        } else if (key == "playBreakSound") {
-            updateBool(m_config.playBreakSound);
         } else if (key == "warningShown") {
             updateBool(m_config.warningShown);
         } else if (key == "warningBobIntensity") {
@@ -1496,7 +1419,13 @@ void ArmorHudModule::loadConfig(const nlohmann::json& j) {
 
     std::string text;
     if (readString("style", text)) m_config.style = parseStyleValue(text, m_config.style);
-    if (readString("widgetShown", text)) m_config.widgetShown = parseWidgetShownValue(text, m_config.widgetShown);
+    if (j.contains("widgetShown")) {
+        if (j["widgetShown"].is_boolean()) {
+            m_config.widgetShown = j["widgetShown"].get<bool>() ? WidgetShown::NotEmpty : WidgetShown::Always;
+        } else if (readString("widgetShown", text)) {
+            m_config.widgetShown = parseWidgetShownValue(text, m_config.widgetShown);
+        }
+    }
     if (readString("offhandSlotBehavior", text)) m_config.offhandSlotBehavior = parseOffhandBehaviorValue(text, m_config.offhandSlotBehavior);
     if (readString("durabilityDisplay", text)) m_config.durabilityDisplay = parseDurabilityDisplayValue(text, m_config.durabilityDisplay);
     readBool("reversed", m_config.reversed);
@@ -1508,7 +1437,6 @@ void ArmorHudModule::loadConfig(const nlohmann::json& j) {
     if (readString("orientation", text)) m_config.orientation = parseOrientationValue(text, m_config.orientation);
     readInt("offsetX", m_config.offsetX, -1000, 1000);
     readInt("offsetY", m_config.offsetY, -1000, 1000);
-    readBool("playBreakSound", m_config.playBreakSound);
     readBool("warningShown", m_config.warningShown);
     readInt("warningBobIntensity", m_config.warningBobIntensity, 0, 20);
     readInt("minDurabilityValue", m_config.minDurabilityValue, 0, 1000);
@@ -1580,7 +1508,6 @@ void ArmorHudModule::saveConfig(nlohmann::json& j) {
     j["orientation"] = orientationToken(m_config.orientation);
     j["offsetX"] = m_config.offsetX;
     j["offsetY"] = m_config.offsetY;
-    j["playBreakSound"] = m_config.playBreakSound;
     j["warningShown"] = m_config.warningShown;
     j["warningBobIntensity"] = m_config.warningBobIntensity;
     j["minDurabilityValue"] = m_config.minDurabilityValue;
@@ -1650,17 +1577,6 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     fillHand(offhand);
     fillHand(mainHand);
 
-    std::array<SoundSlot, kSoundSlotCount> soundSlots{};
-    for (std::size_t i = 0; i < kArmorSlotCount; ++i) {
-        soundSlots[i] = {armor[i].hasItem, armor[i].damage, armor[i].maxDamage,
-                         reinterpret_cast<std::uintptr_t>(armor[i].item)};
-    }
-    soundSlots[4] = {mainHand.hasItem, mainHand.damage, mainHand.maxDamage,
-                     reinterpret_cast<std::uintptr_t>(mainHand.item)};
-    soundSlots[5] = {offhand.hasItem, offhand.damage, offhand.maxDamage,
-                     reinterpret_cast<std::uintptr_t>(offhand.item)};
-    frame.soundSlots = soundSlots;
-
     if (!canRender) {
         std::lock_guard lock(m_frameMutex);
         m_frame = std::move(frame);
@@ -1689,20 +1605,12 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     auto addEntry = [&](const ArmorInfo& piece) {
         if (entryCount < static_cast<int>(entries.size())) entries[static_cast<std::size_t>(entryCount++)] = piece;
     };
-    bool anyArmorPresent = false;
-    for (const auto& piece : armor) anyArmorPresent = anyArmorPresent || piece.hasItem;
     switch (config.widgetShown) {
         case WidgetShown::Always:
             for (const auto& piece : armor) addEntry(piece);
             break;
-        case WidgetShown::IfAnyPresent:
-            if (anyArmorPresent) for (const auto& piece : armor) addEntry(piece);
-            break;
         case WidgetShown::NotEmpty:
             for (const auto& piece : armor) if (piece.hasItem) addEntry(piece);
-            break;
-        case WidgetShown::DamagedPieces:
-            for (const auto& piece : armor) if (showWarning(piece.hasItem, piece.damage, piece.maxDamage)) addEntry(piece);
             break;
     }
     if (config.reversed) std::reverse(entries.begin(), entries.begin() + entryCount);
@@ -1743,20 +1651,19 @@ void ArmorHudModule::renderNative(void* context, void* client) {
 
         switch (config.anchor) {
             case Anchor::TopCenter:
-                widgetX = (guiWidth - widgetWidth) * 0.5f + static_cast<float>(config.offsetX) * sideMultiplier;
+                widgetX = (guiWidth - widgetWidth) * 0.5f;
                 break;
             case Anchor::Top:
             case Anchor::VertCenter:
             case Anchor::Bottom:
-                widgetX = (config.side == Side::Left)
-                    ? static_cast<float>(config.offsetX)
-                    : guiWidth - widgetWidth - static_cast<float>(config.offsetX);
+                widgetX = (config.side == Side::Left) ? 0.0f : guiWidth - widgetWidth;
                 break;
             case Anchor::Hotbar:
                 widgetX = guiWidth * 0.5f + (kHotbarOffsetGui + addedHotbarOffset) * sideMultiplier +
                           widgetWidth * sideOffsetMultiplier;
                 break;
         }
+        widgetX += static_cast<float>(config.offsetX) * sideMultiplier;
 
         switch (config.anchor) {
             case Anchor::Bottom:
@@ -1811,22 +1718,16 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     if (widgetVisible) {
         if (config.style == Style::Hotbar) {
             if (!drawHotbarTiles(context, ox, oy, widgetX, widgetY, entryCount, vertical)) {
-                drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight, 0, vertical, entryCount);
+                drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight, vertical, entryCount);
                 drewBackgroundFill = true;
             }
         } else if (config.style == Style::RoundedCorners) {
             if (!drawRoundedCornerHotbarTiles(context, ox, oy, widgetX, widgetY, entryCount, vertical)) {
-                drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight, 1, vertical, entryCount);
-                drewBackgroundFill = true;
-            }
-        } else if (config.style == Style::Rounded) {
-            if (!drawRoundedHotbarStrip(context, ox, oy, widgetX, widgetY, entryCount, vertical)) {
-                drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight, 2, vertical, entryCount);
+                drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight, vertical, entryCount);
                 drewBackgroundFill = true;
             }
         }
-        const bool drawEmptySlots = config.iconsShown &&
-            (config.widgetShown == WidgetShown::Always || config.widgetShown == WidgetShown::IfAnyPresent);
+        const bool drawEmptySlots = config.iconsShown && config.widgetShown == WidgetShown::Always;
         if (drawEmptySlots) {
             drewBackgroundImages = drawEmptyArmorIcons(context, ox, oy, widgetX, widgetY, entries, entryCount, vertical);
         }
@@ -2042,38 +1943,6 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     }
 }
 
-void ArmorHudModule::maybePlayWarningSound(const Config& config, const FrameState& frame) {
-    // uku updates its lastStacks only while Play Breaking Sound is enabled.
-    if (!config.playBreakSound || !frame.hasPlayer) return;
-    using namespace std::chrono;
-    const std::int64_t now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
-    std::int64_t last = m_lastSoundPollMs.load(std::memory_order_acquire);
-    if (now - last < 50) return;
-    if (!m_lastSoundPollMs.compare_exchange_strong(last, now, std::memory_order_acq_rel)) return;
-
-    for (std::size_t i = 0; i < kSoundSlotCount; ++i) {
-        const SoundSlot previous = m_lastSoundSlots[i];
-        const SoundSlot current = frame.soundSlots[i];
-        m_lastSoundSlots[i] = current;
-        if (previous.damage == current.damage) continue;
-        if (!shouldShowWarning(current.hasItem, current.damage, current.maxDamage,
-                               config.minDurabilityPercentage, config.minDurabilityValue)) {
-            continue;
-        }
-        const bool isArmor = i < kArmorSlotCount;
-        const bool isMainHand = (i == 4);
-        const bool isOffHand = (i == 5);
-        const bool mainHandDifferentItem = isMainHand && previous.item != current.item;
-        const bool allowedByConfig = isArmor ||
-            (isMainHand && config.mainHandDurability) ||
-            (isOffHand && config.offHandDurability);
-        if (!mainHandDifferentItem && allowedByConfig) {
-            armor_durability_status::hud::playWarningSound();
-            break;
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Overlay text (single submission per frame)
 // ---------------------------------------------------------------------------
@@ -2087,14 +1956,11 @@ void ArmorHudModule::onFrame() {
         return;
     }
 
-    const Config config = snapshotConfig();
     FrameState frame;
     {
         std::lock_guard lock(m_frameMutex);
         frame = m_frame;
     }
-
-    maybePlayWarningSound(config, frame);
 
     if (!frame.valid || frame.scale <= 0.0f) {
         pl::modmenu::submitDrawCommands(moduleId, std::span<const pl::modmenu::DrawCommand>{});
@@ -2126,6 +1992,7 @@ void ArmorHudModule::onFrame() {
             pl::modmenu::DrawCommand command;
             command.type = pl::modmenu::DrawCommandType::Image;
             command.imageId = kWarningImageId;
+            command.color = 0xFFFFFFFFu;
             command.x = std::round((frame.originX + warning.xGui) * scale);
             command.y = std::round((frame.originY + warning.yGui) * scale);
             command.w = warningPx;
