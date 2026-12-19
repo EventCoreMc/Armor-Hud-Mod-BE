@@ -56,9 +56,11 @@ constexpr std::array<const char*, 4> kHotbarPiecePaths{
 };
 constexpr const char* kHotbarStartCapPath = "textures/ui/hotbar_start_cap";
 constexpr const char* kHotbarEndCapPath = "textures/ui/hotbar_end_cap";
-// Lower alpha multiplies the hotbar texture's own transparency so the slots are
-// more see-through, like the vanilla Minecraft hotbar.
+// Lower alpha multiplies the hotbar texture's own transparency so the Hotbar style
+// slots are more see-through, like the vanilla Minecraft hotbar. The Offhand Slot
+// style keeps the Java offhand slot's own alpha so its bevel and corners match Java.
 constexpr float kHotbarSlotAlpha = 140.0f / 255.0f;
+constexpr float kOffhandSlotAlpha = 1.0f;
 constexpr float kHotbarCapAlpha = 0.55f;
 constexpr float kHotbarTileWidth = 20.0f;
 constexpr float kHotbarTileHeight = 22.0f;
@@ -854,12 +856,17 @@ bool getHotbarTile(void* context, int cell, ClientTexture& out) {
     return true;
 }
 
-void drawOffhandHorizontalCaps(void* context, float ax, float ay, int count);
-void drawOffhandVerticalCaps(void* context, float ax, float ay, int count);
+template <typename AddRect>
+void addOffhandHorizontalCaps(float ax, float ay, int count, AddRect&& addRect);
+template <typename AddRect>
+void addOffhandVerticalCaps(float ax, float ay, int count, AddRect&& addRect);
 
 // Offhand Slot style: hotbar cells in the middle with rounded 3 px corners from
-// Minecraft Java's 22x22 offhand slot sprite on the outer ends.
-bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, float y0, int count, bool vertical) {
+// Minecraft Java's 22x22 offhand slot sprite on the outer ends. The corner pixels
+// are collected as overlay rectangles so no per-pixel native draw calls are made.
+template <typename AddRect>
+bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, float y0, int count, bool vertical,
+                                  AddRect&& addRect) {
     if (count <= 0) return false;
     const float tw = kHotbarTileWidth;
     const float th = kHotbarTileHeight;
@@ -887,11 +894,11 @@ bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, f
                 w = tw - 2.0f;
             }
             drawHotbarSlice(context, tile, dstX, ay, w, th, srcX, 0.0f, w, th);
-            flushImages(context, kHotbarSlotAlpha);
             drewAny = true;
         }
         if (!drewAny) return false;
-        drawOffhandHorizontalCaps(context, ax, ay, count);
+        flushImages(context, kOffhandSlotAlpha);
+        addOffhandHorizontalCaps(x0, y0, count, addRect);
         return true;
     }
 
@@ -915,11 +922,11 @@ bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, f
             h = th - 3.0f;
         }
         drawHotbarSlice(context, tile, ax, dstY, tw, h, 0.0f, srcY, tw, h);
-        flushImages(context, kHotbarSlotAlpha);
         drewAny = true;
     }
     if (!drewAny) return false;
-    drawOffhandVerticalCaps(context, ax, ay, count);
+    flushImages(context, kOffhandSlotAlpha);
+    addOffhandVerticalCaps(x0, y0, count, addRect);
     return true;
 }
 
@@ -951,41 +958,48 @@ constexpr std::uint32_t kOffhandSlotPixels[22][22] = {
     {0x00000000, 0x0A000000, 0xF2030303, 0xFF020202, 0xFF020202, 0xFF010101, 0xFF010101, 0xFF010101, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0x0C000000, 0x00000000},
 };
 
-void drawOffhandPixel(void* context, float x, float y, float w, float h, std::uint32_t argb) {
-    const std::uint32_t alpha = (argb >> 24) & 0xFFu;
-    if (alpha == 0) return;
-    const Color color{
-        static_cast<float>((argb >> 16) & 0xFFu) / 255.0f,
-        static_cast<float>((argb >> 8) & 0xFFu) / 255.0f,
-        static_cast<float>(argb & 0xFFu) / 255.0f,
-        (static_cast<float>(alpha) / 255.0f) * kHotbarSlotAlpha,
-    };
-    fillRectangle(context, {x, x + w, y, y + h}, color);
+// Adds one horizontal run of equal pixels from a cap row, skipping transparent pixels.
+template <typename AddRect>
+void addOffhandCapRow(int row, int firstCol, int columns, float startX, float y, AddRect&& addRect) {
+    int col = 0;
+    while (col < columns) {
+        const std::uint32_t color = kOffhandSlotPixels[row][firstCol + col];
+        if ((color >> 24) == 0) { ++col; continue; }
+        int end = col + 1;
+        while (end < columns && kOffhandSlotPixels[row][firstCol + end] == color) ++end;
+        addRect(startX + static_cast<float>(col), y, static_cast<float>(end - col), 1.0f, color);
+        col = end;
+    }
 }
 
-void drawOffhandHorizontalCaps(void* context, float ax, float ay, int count) {
+template <typename AddRect>
+void addOffhandHorizontalCaps(float ax, float ay, int count, AddRect&& addRect) {
     const float leftX = ax - 1.0f;
     const float rightX = ax + kStepGui * static_cast<float>(count) - 2.0f;
     for (int row = 0; row < 22; ++row) {
-        for (int col = 0; col < 3; ++col) {
-            drawOffhandPixel(context, leftX + static_cast<float>(col), ay + static_cast<float>(row),
-                             1.0f, 1.0f, kOffhandSlotPixels[row][col]);
-            drawOffhandPixel(context, rightX + static_cast<float>(col), ay + static_cast<float>(row),
-                             1.0f, 1.0f, kOffhandSlotPixels[row][19 + col]);
-        }
+        addOffhandCapRow(row, 0, 3, leftX, ay + static_cast<float>(row), addRect);
+        addOffhandCapRow(row, 19, 3, rightX, ay + static_cast<float>(row), addRect);
     }
 }
 
 // Rotated 90 degrees for vertical strips and cropped to the 20 px tile width.
-void drawOffhandVerticalCaps(void* context, float ax, float ay, int count) {
+template <typename AddRect>
+void addOffhandVerticalCaps(float ax, float ay, int count, AddRect&& addRect) {
     const float bottomY = ay + kVerticalStepGui * static_cast<float>(count) - 3.0f;
     for (int col = 0; col < 3; ++col) {
-        for (int j = 0; j < 20; ++j) {
-            const int sourceRow = 20 - j;
-            drawOffhandPixel(context, ax + static_cast<float>(j), ay + static_cast<float>(col),
-                             1.0f, 1.0f, kOffhandSlotPixels[sourceRow][col]);
-            drawOffhandPixel(context, ax + static_cast<float>(j), bottomY + static_cast<float>(col),
-                             1.0f, 1.0f, kOffhandSlotPixels[sourceRow][19 + col]);
+        for (int side = 0; side < 2; ++side) {
+            const float startY = (side == 0 ? ay : bottomY) + static_cast<float>(col);
+            const int firstCol = side == 0 ? 0 : 19;
+            int j = 0;
+            while (j < 20) {
+                const int sourceRow = 20 - j;
+                const std::uint32_t color = kOffhandSlotPixels[sourceRow][firstCol + col];
+                if ((color >> 24) == 0) { ++j; continue; }
+                int end = j + 1;
+                while (end < 20 && kOffhandSlotPixels[20 - end][firstCol + col] == color) ++end;
+                addRect(ax + static_cast<float>(j), startY, static_cast<float>(end - j), 1.0f, color);
+                j = end;
+            }
         }
     }
 }
@@ -1702,6 +1716,11 @@ void ArmorHudModule::renderNative(void* context, void* client) {
             frame.warnings[static_cast<std::size_t>(frame.warningCount++)] = {xGui, yGui};
         }
     };
+    auto addCornerRect = [&](float xGui, float yGui, float wGui, float hGui, std::uint32_t color) {
+        if (frame.cornerCount < static_cast<int>(frame.corners.size())) {
+            frame.corners[static_cast<std::size_t>(frame.cornerCount++)] = {xGui, yGui, wGui, hGui, color};
+        }
+    };
 
     // Draw the old-style slot background and empty-slot icons first (behind items).
     bool drewBackgroundFill = false;
@@ -1713,7 +1732,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
                 drewBackgroundFill = true;
             }
         } else if (config.style == Style::RoundedCorners) {
-            if (!drawRoundedCornerHotbarTiles(context, ox, oy, widgetX, widgetY, entryCount, vertical)) {
+            if (!drawRoundedCornerHotbarTiles(context, ox, oy, widgetX, widgetY, entryCount, vertical, addCornerRect)) {
                 drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight, vertical, entryCount);
                 drewBackgroundFill = true;
             }
@@ -1905,7 +1924,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
         }
     }
 
-    // Durability bars and warning icons are drawn as overlay rectangles in onFrame().
+    // Offhand Slot caps, durability bars and warning icons are drawn as overlay rectangles in onFrame().
 
     {
         std::lock_guard lock(m_frameMutex);
@@ -1941,7 +1960,27 @@ void ArmorHudModule::onFrame() {
     const bool fontReady = minecraftFontRegistered.load(std::memory_order_acquire);
     std::vector<pl::modmenu::DrawCommand> commands;
     commands.reserve(frame.texts.size() + static_cast<std::size_t>(frame.warningCount) * 40 +
-                     static_cast<std::size_t>(frame.barCount) * 2);
+                     static_cast<std::size_t>(frame.barCount) * 2 + static_cast<std::size_t>(frame.cornerCount));
+    if (frame.cornerCount > 0) {
+        // Offhand Slot corner caps: Java offhand slot pixels drawn as batched
+        // overlay rectangles snapped to whole pixels (no per-pixel native calls).
+        for (int i = 0; i < frame.cornerCount; ++i) {
+            const CornerSpec& corner = frame.corners[static_cast<std::size_t>(i)];
+            const float x0 = std::round((frame.originX + corner.xGui) * scale);
+            const float y0 = std::round((frame.originY + corner.yGui) * scale);
+            const float x1 = std::round((frame.originX + corner.xGui + corner.wGui) * scale);
+            const float y1 = std::round((frame.originY + corner.yGui + corner.hGui) * scale);
+            if (x1 <= x0 || y1 <= y0) continue;
+            pl::modmenu::DrawCommand pixel;
+            pixel.type = pl::modmenu::DrawCommandType::RectFilled;
+            pixel.color = corner.color;
+            pixel.x = x0;
+            pixel.y = y0;
+            pixel.w = x1 - x0;
+            pixel.h = y1 - y0;
+            commands.push_back(std::move(pixel));
+        }
+    }
     if (frame.barCount > 0) {
         // Flat 13x2 pixel bar built from code rectangles: black track plus a
         // colored top row for the filled pixels, one GUI pixel per texel.

@@ -48,8 +48,8 @@ A native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, ta
 
 ## Bedrock notes
 
-- Slots use the old layout method: 20 x 22 GUI-unit cells, item icons 16 x 16 at inset (2, 3), 20 px horizontal step and 22 px vertical step. Hotbar style draws each cell with Bedrock's built-in hotbar textures and end caps. Offhand Slot draws sliced hotbar cells with rounded 3 px corner caps drawn in code from Minecraft Java's offhand slot texture, so the outer corners look like the Java offhand slot. Background opacity is lowered so the slots look more see-through, like the Minecraft hotbar.
-- Durability bars are 13 x 2 GUI units at item offset (2, 13). They use the 14 color/width states from the reference bar strip and are drawn as registered overlay images on top of the item icons, with a native rectangle fallback.
+- Slots use the old layout method: 20 x 22 GUI-unit cells, item icons 16 x 16 at inset (2, 3), 20 px horizontal step and 22 px vertical step. Hotbar style draws each cell with Bedrock's built-in hotbar textures and end caps, with lowered opacity so the slots are more see-through. Offhand Slot draws sliced hotbar cells with rounded 3 px corner caps from Minecraft Java's offhand slot pixels, keeps Java's own texture opacity (dark rounded outline, light bevel and translucent center), and draws the caps as batched overlay rectangles instead of per-pixel native calls so it stays fast.
+- Durability bars are 13 x 2 GUI units at item offset (2, 13). They use the 14 color/width states from the reference bar strip and are drawn as pixel-snapped overlay rectangles on top of the item icons (colored top row, black track).
 - The widget is anchored to Bedrock's touch hotbar geometry (9 slots + `...` button, 203 x 22 GUI units) while preserving uku's spacing and offsets relative to the hotbar.
 - X and Y offsets move the widget for every anchor, including the default Hotbar anchor.
 - Main-arm layout assumes right-handed (Bedrock default).
