@@ -7,7 +7,7 @@ A native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, ta
 - Vanilla durability bars on armor pieces, plus Bar / Numeric / Percentage durability display.
 - Off-hand durability text and low-durability warning; optional main-hand durability text with an outline above the selected hotbar slot.
 - Warning icon with configurable bobbing, configurable durability thresholds and a code-generated breaking sound.
-- No resource pack and no external texture files. The **Hotbar** style and empty armor-slot icons use the game's own built-in UI textures through the old fast native image method. **Rounded Corners** and **Rounded** panels are drawn in code with a small set of rectangles. The 8x8 warning icon is generated from C++ pixel data and registered once as an overlay image, so it does not slow the HUD down.
+- No resource pack and no external texture files. All slot styles and empty armor-slot icons use the game's own built-in UI textures through the old fast native image method. **Rounded Corners** and **Rounded** reuse the built-in hotbar slot textures, sliced with UVs and trimmed at the outer corners so they look rounded. The 8x8 warning icon is generated from C++ pixel data and registered once as an overlay image, so it does not slow the HUD down.
 - Handles existing config files from the old split `Armor` / `Hands` modules automatically.
 
 ## Options (defaults match uku3lig/armor-hud)
@@ -49,7 +49,7 @@ A native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, ta
 
 ## Bedrock notes
 
-- Slots use the old layout method: 20 x 22 GUI-unit cells, item icons 16 x 16 at inset (2, 3), 20 px horizontal step and 22 px vertical step. Hotbar-style slots are drawn per cell with Bedrock's built-in hotbar textures.
+- Slots use the old layout method: 20 x 22 GUI-unit cells, item icons 16 x 16 at inset (2, 3), 20 px horizontal step and 22 px vertical step. Hotbar style draws each cell with Bedrock's built-in hotbar textures and end caps. Rounded Corners trims the outer corners of the first and last hotbar cells. Rounded builds one continuous rounded bar from the hotbar texture, with the middle band stretched along the strip.
 - The widget is anchored to Bedrock's touch hotbar geometry (9 slots + `...` button, 203 x 22 GUI units) while preserving uku's spacing and offsets relative to the hotbar.
 - Main-arm layout assumes right-handed (Bedrock default).
 - Spectator / HUD-hidden checks are not available through the Bedrock APIs used here; the HUD is shown only on the HUD screen, not in the inventory, pause menu or chat.

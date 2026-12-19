@@ -11,8 +11,8 @@
 
 // uku3lig Armor Hud parity module for Bedrock.
 // Single module: armor widget (4 armor pieces) plus main-hand / off-hand durability.
-// No resource pack: Hotbar slots and empty icons use the game's built-in UI textures;
-// rounded panel styles and the warning image are made in code.
+// No resource pack: all slot styles and empty icons use the game's built-in UI textures
+// (rounded styles trim the hotbar slot textures with UVs); only the warning image is made in code.
 class ArmorHudModule : public Module {
 public:
     enum class Style { Hotbar = 0, RoundedCorners = 1, Rounded = 2, None = 3 };

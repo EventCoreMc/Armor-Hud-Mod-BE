@@ -59,6 +59,11 @@ constexpr const char* kHotbarStartCapPath = "textures/ui/hotbar_start_cap";
 constexpr const char* kHotbarEndCapPath = "textures/ui/hotbar_end_cap";
 constexpr float kHotbarSlotAlpha = 186.0f / 255.0f;
 constexpr float kHotbarCapAlpha = 0.65f;
+constexpr float kHotbarTileWidth = 20.0f;
+constexpr float kHotbarTileHeight = 22.0f;
+// Rounded styles trim the outer rows of the hotbar tiles with UV slices.
+constexpr int kHotbarCornerRadius = 5;  // Rounded Corners
+constexpr int kHotbarRoundedRadius = 6; // Rounded
 constexpr const char* kArmorSlotOverlayPath = "textures/ui/armors_slot_overlay";
 constexpr std::size_t kArmorSlotOverlayFrames = 4;
 constexpr const char* kWarningImageId = "armor_durability_status.warn";
@@ -703,7 +708,7 @@ int getSelectedHotbarSlot(void* player) {
 // Code-drawn art
 // ---------------------------------------------------------------------------
 
-// Draws a translucent rounded panel with a few rectangles (fast path).
+// Fallback panel used only if the built-in hotbar textures are missing.
 // style: 0 = Hotbar fallback, 1 = Rounded Corners, 2 = Rounded.
 void drawPanel(void* context, float nx, float ny, float widthGui, float heightGui, int style, bool vertical, int count) {
     if (widthGui <= 1.0f || heightGui <= 1.0f) return;
@@ -806,6 +811,204 @@ bool drawHotbarTiles(void* context, float ox, float oy, float stripX, float stri
             if (drewCap) flushImages(context, kHotbarCapAlpha);
         }
     }
+    return true;
+}
+
+// Draws one UV-cropped part of a hotbar slot tile. Source values are in tile pixels
+// (20x22), destination values are GUI units.
+void drawHotbarSlice(void* context, const ClientTexture& texture,
+                     float dstX, float dstY, float dstW, float dstH,
+                     float srcX, float srcY, float srcW, float srcH) {
+    if (dstW <= 0.0f || dstH <= 0.0f || srcW <= 0.0f || srcH <= 0.0f) return;
+    drawImage(context, texture, {dstX, dstY}, {dstW, dstH},
+              {srcX / kHotbarTileWidth, srcY / kHotbarTileHeight},
+              {srcW / kHotbarTileWidth, srcH / kHotbarTileHeight});
+}
+
+bool getHotbarTile(void* context, int cell, ClientTexture& out) {
+    const char* path = kHotbarPiecePaths[static_cast<std::size_t>(std::clamp(cell, 0, 3))];
+    TexturePtr tex = getTexture(context, ResourceLocation(path));
+    if (!tex.clientTexture) tex = getTexture(context, ResourceLocation(kHotbarTexturePath));
+    if (!tex.clientTexture) return false;
+    out = tex.getClientTexture();
+    return true;
+}
+
+// Rounded style: one continuous rounded bar made from the hotbar slot texture.
+// The outer rows of the left/right caps are trimmed with UV slices so the corners are
+// rounded; the middle is one stretched band. One texture, one flush.
+bool drawRoundedHotbarStrip(void* context, float ox, float oy, float x0, float y0, int count, bool vertical) {
+    if (count <= 0) return false;
+    TexturePtr tex = getTexture(context, ResourceLocation(kHotbarTexturePath));
+    if (!tex.clientTexture) return false;
+    const ClientTexture clientTex = tex.getClientTexture();
+    constexpr int radius = kHotbarRoundedRadius;
+    constexpr int cap = 8;
+    constexpr int trimRows = radius - 1;
+    const float ax = ox + x0;
+    const float ay = oy + y0;
+    const float tw = kHotbarTileWidth;
+    const float th = kHotbarTileHeight;
+
+    if (!vertical) {
+        const float w = kStepGui * static_cast<float>(count);
+        // Middle band (stretched horizontally across the strip).
+        drawHotbarSlice(context, clientTex, ax + cap, ay, w - 2.0f * cap, th,
+                        cap, 0.0f, tw - 2.0f * cap, th);
+        for (int y = 0; y < trimRows; ++y) {
+            const float inset = static_cast<float>(trimRows - y);
+            const float sy = static_cast<float>(y);
+            const float syB = th - 1.0f - sy;
+            // Left cap: trim the top-left and bottom-left corners.
+            drawHotbarSlice(context, clientTex, ax + inset, ay + sy, cap - inset, 1.0f,
+                            inset, sy, cap - inset, 1.0f);
+            drawHotbarSlice(context, clientTex, ax + inset, ay + syB, cap - inset, 1.0f,
+                            inset, syB, cap - inset, 1.0f);
+            // Right cap: trim the top-right and bottom-right corners.
+            drawHotbarSlice(context, clientTex, ax + w - cap, ay + sy, cap - inset, 1.0f,
+                            tw - cap, sy, cap - inset, 1.0f);
+            drawHotbarSlice(context, clientTex, ax + w - cap, ay + syB, cap - inset, 1.0f,
+                            tw - cap, syB, cap - inset, 1.0f);
+        }
+        const float bodyY = static_cast<float>(trimRows);
+        const float bodyH = th - 2.0f * static_cast<float>(trimRows);
+        drawHotbarSlice(context, clientTex, ax, ay + bodyY, cap, bodyH,
+                        0.0f, bodyY, cap, bodyH);
+        drawHotbarSlice(context, clientTex, ax + w - cap, ay + bodyY, cap, bodyH,
+                        tw - cap, bodyY, cap, bodyH);
+    } else {
+        const float h = kVerticalStepGui * static_cast<float>(count);
+        for (int y = 0; y < trimRows; ++y) {
+            const float inset = static_cast<float>(trimRows - y);
+            const float sy = static_cast<float>(y);
+            const float syB = th - 1.0f - sy;
+            const float dyB = ay + h - 1.0f - sy;
+            drawHotbarSlice(context, clientTex, ax + inset, ay + sy, tw - 2.0f * inset, 1.0f,
+                            inset, sy, tw - 2.0f * inset, 1.0f);
+            drawHotbarSlice(context, clientTex, ax + inset, dyB, tw - 2.0f * inset, 1.0f,
+                            inset, syB, tw - 2.0f * inset, 1.0f);
+        }
+        const float topFullY = static_cast<float>(trimRows);
+        const float capFullH = static_cast<float>(cap - trimRows);
+        drawHotbarSlice(context, clientTex, ax, ay + topFullY, tw, capFullH,
+                        0.0f, topFullY, tw, capFullH);
+        const float midSrcY = static_cast<float>(cap);
+        const float midSrcH = th - 2.0f * static_cast<float>(cap);
+        drawHotbarSlice(context, clientTex, ax, ay + cap, tw, h - 2.0f * cap,
+                        0.0f, midSrcY, tw, midSrcH);
+        const float bottomFullSrcY = th - static_cast<float>(cap);
+        drawHotbarSlice(context, clientTex, ax, ay + h - cap, tw, capFullH,
+                        0.0f, bottomFullSrcY, tw, capFullH);
+    }
+    flushImages(context, kHotbarSlotAlpha);
+    return true;
+}
+
+// Rounded Corners style: the old per-cell hotbar tiles with rounded outer corners.
+// Only the first and last cells are trimmed; middle cells stay full hotbar slots.
+bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, float y0, int count, bool vertical) {
+    if (count <= 0) return false;
+    constexpr int radius = kHotbarCornerRadius;
+    constexpr int trimRows = radius - 1;
+    const float tw = kHotbarTileWidth;
+    const float th = kHotbarTileHeight;
+    const float ax = ox + x0;
+    const float ay = oy + y0;
+    const float bodyY = static_cast<float>(trimRows);
+    const float bodyH = th - 2.0f * static_cast<float>(trimRows);
+
+    if (count == 1) {
+        ClientTexture tile{};
+        if (!getHotbarTile(context, 0, tile)) return false;
+        for (int y = 0; y < trimRows; ++y) {
+            const float inset = static_cast<float>(trimRows - y);
+            const float sy = static_cast<float>(y);
+            const float syB = th - 1.0f - sy;
+            drawHotbarSlice(context, tile, ax + inset, ay + sy, tw - 2.0f * inset, 1.0f,
+                            inset, sy, tw - 2.0f * inset, 1.0f);
+            drawHotbarSlice(context, tile, ax + inset, ay + syB, tw - 2.0f * inset, 1.0f,
+                            inset, syB, tw - 2.0f * inset, 1.0f);
+        }
+        drawHotbarSlice(context, tile, ax, ay + bodyY, tw, bodyH, 0.0f, bodyY, tw, bodyH);
+        flushImages(context, kHotbarSlotAlpha);
+        return true;
+    }
+
+    if (!vertical) {
+        // First cell: round the two left corners.
+        ClientTexture first{};
+        if (!getHotbarTile(context, 0, first)) return false;
+        for (int y = 0; y < trimRows; ++y) {
+            const float inset = static_cast<float>(trimRows - y);
+            const float sy = static_cast<float>(y);
+            const float syB = th - 1.0f - sy;
+            drawHotbarSlice(context, first, ax + inset, ay + sy, tw - inset, 1.0f,
+                            inset, sy, tw - inset, 1.0f);
+            drawHotbarSlice(context, first, ax + inset, ay + syB, tw - inset, 1.0f,
+                            inset, syB, tw - inset, 1.0f);
+        }
+        drawHotbarSlice(context, first, ax, ay + bodyY, tw, bodyH, 0.0f, bodyY, tw, bodyH);
+        flushImages(context, kHotbarSlotAlpha);
+
+        for (int cell = 1; cell < count - 1; ++cell) {
+            ClientTexture mid{};
+            if (!getHotbarTile(context, cell, mid)) continue;
+            drawHotbarSlice(context, mid, ax + kStepGui * static_cast<float>(cell), ay, tw, th,
+                            0.0f, 0.0f, tw, th);
+            flushImages(context, kHotbarSlotAlpha);
+        }
+
+        // Last cell: round the two right corners.
+        ClientTexture last{};
+        if (!getHotbarTile(context, count - 1, last)) return false;
+        const float lx = ax + kStepGui * static_cast<float>(count - 1);
+        for (int y = 0; y < trimRows; ++y) {
+            const float inset = static_cast<float>(trimRows - y);
+            const float sy = static_cast<float>(y);
+            const float syB = th - 1.0f - sy;
+            drawHotbarSlice(context, last, lx, ay + sy, tw - inset, 1.0f,
+                            0.0f, sy, tw - inset, 1.0f);
+            drawHotbarSlice(context, last, lx, ay + syB, tw - inset, 1.0f,
+                            0.0f, syB, tw - inset, 1.0f);
+        }
+        drawHotbarSlice(context, last, lx, ay + bodyY, tw, bodyH, 0.0f, bodyY, tw, bodyH);
+        flushImages(context, kHotbarSlotAlpha);
+        return true;
+    }
+
+    // Top cell: round the two top corners; lower rows stay full.
+    ClientTexture top{};
+    if (!getHotbarTile(context, 0, top)) return false;
+    for (int y = 0; y < trimRows; ++y) {
+        const float inset = static_cast<float>(trimRows - y);
+        const float sy = static_cast<float>(y);
+        drawHotbarSlice(context, top, ax + inset, ay + sy, tw - 2.0f * inset, 1.0f,
+                        inset, sy, tw - 2.0f * inset, 1.0f);
+    }
+    drawHotbarSlice(context, top, ax, ay + bodyY, tw, th - bodyY, 0.0f, bodyY, tw, th - bodyY);
+    flushImages(context, kHotbarSlotAlpha);
+
+    for (int cell = 1; cell < count - 1; ++cell) {
+        ClientTexture mid{};
+        if (!getHotbarTile(context, cell, mid)) continue;
+        drawHotbarSlice(context, mid, ax, ay + kVerticalStepGui * static_cast<float>(cell), tw, th,
+                        0.0f, 0.0f, tw, th);
+        flushImages(context, kHotbarSlotAlpha);
+    }
+
+    // Bottom cell: round the two bottom corners; upper rows stay full.
+    ClientTexture bottom{};
+    if (!getHotbarTile(context, count - 1, bottom)) return false;
+    const float ly = ay + kVerticalStepGui * static_cast<float>(count - 1);
+    drawHotbarSlice(context, bottom, ax, ly, tw, th - static_cast<float>(trimRows),
+                    0.0f, 0.0f, tw, th - static_cast<float>(trimRows));
+    for (int y = 0; y < trimRows; ++y) {
+        const float inset = static_cast<float>(trimRows - y);
+        const float syB = th - 1.0f - static_cast<float>(y);
+        drawHotbarSlice(context, bottom, ax + inset, ly + syB, tw - 2.0f * inset, 1.0f,
+                        inset, syB, tw - 2.0f * inset, 1.0f);
+    }
+    flushImages(context, kHotbarSlotAlpha);
     return true;
 }
 
@@ -1566,10 +1769,16 @@ void ArmorHudModule::renderNative(void* context, void* client) {
                 drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight, 0, vertical, entryCount);
                 drewBackgroundFill = true;
             }
-        } else if (config.style == Style::RoundedCorners || config.style == Style::Rounded) {
-            drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight,
-                      config.style == Style::RoundedCorners ? 1 : 2, vertical, entryCount);
-            drewBackgroundFill = true;
+        } else if (config.style == Style::RoundedCorners) {
+            if (!drawRoundedCornerHotbarTiles(context, ox, oy, widgetX, widgetY, entryCount, vertical)) {
+                drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight, 1, vertical, entryCount);
+                drewBackgroundFill = true;
+            }
+        } else if (config.style == Style::Rounded) {
+            if (!drawRoundedHotbarStrip(context, ox, oy, widgetX, widgetY, entryCount, vertical)) {
+                drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight, 2, vertical, entryCount);
+                drewBackgroundFill = true;
+            }
         }
         const bool drawEmptySlots = config.iconsShown &&
             (config.widgetShown == WidgetShown::Always || config.widgetShown == WidgetShown::IfAnyPresent);
