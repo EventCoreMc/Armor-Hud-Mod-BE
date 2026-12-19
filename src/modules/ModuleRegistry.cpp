@@ -22,7 +22,10 @@ void ModuleRegistry::initialize() {
 }
 
 void ModuleRegistry::onFrame() {
-    for (auto* module : mView) if (module->enabled) module->onFrame();
+    for (auto* module : mView) {
+        module->onPoll();
+        if (module->enabled) module->onFrame();
+    }
 }
 
 bool ModuleRegistry::onMouseEvent(int button, bool isDown) {

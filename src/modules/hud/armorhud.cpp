@@ -277,6 +277,11 @@ std::string formatDoubleValue(double value) {
     return text;
 }
 
+bool isSliderConfigKey(std::string_view key) {
+    return key == "offsetX" || key == "offsetY" || key == "warningBobIntensity" ||
+           key == "minDurabilityValue" || key == "minDurabilityPercentage";
+}
+
 ArmorHudModule::Style parseStyleValue(std::string_view value, ArmorHudModule::Style fallback) {
     value = trimView(value);
     if (value == "hotbar") return ArmorHudModule::Style::Hotbar;
@@ -1240,8 +1245,11 @@ void ArmorHudModule::onDisable() {
 
 void ArmorHudModule::onMenuRegistered() {
     using namespace pl::modmenu;
+    std::lock_guard schemaLock(m_schemaMutex);
+    m_schemaRefreshPending = false;
     const Config cfg = snapshotConfig();
     const bool enabledNow = masterEnabled;
+    const int keybindNow = keybind;
 
     ConfigSchemaBuilder schema;
     schema.defaultCategory("style")
@@ -1308,7 +1316,7 @@ void ArmorHudModule::onMenuRegistered() {
     {
         auto node = makeNode("keybind", "Toggle Armor Hud", "style", ConfigControlTypeV2::Keybind,
                              "Key that toggles the HUD");
-        addNode(std::move(node), "0", std::to_string(keybind));
+        addNode(std::move(node), "0", std::to_string(keybindNow));
     }
 
     // Position tab.
@@ -1340,69 +1348,106 @@ void ArmorHudModule::onMenuRegistered() {
 bool ArmorHudModule::onMenuConfigChanged(std::string_view key, std::string_view value) {
     if (key == "enabled") {
         bool enabledValue = false;
-        if (parseBoolString(value, enabledValue)) setMasterEnabled(enabledValue);
+        if (parseBoolString(value, enabledValue)) {
+            {
+                std::lock_guard lock(m_schemaMutex);
+                setMasterEnabled(enabledValue);
+            }
+            onMenuRegistered();
+        }
         return true;
     }
     if (key == "keybind") {
         int code = 0;
-        if (parseIntString(value, code)) keybind = code;
+        if (parseIntString(value, code)) {
+            {
+                std::lock_guard lock(m_schemaMutex);
+                keybind = code;
+            }
+            onMenuRegistered();
+        }
         return true;
     }
 
-    std::lock_guard lock(m_configMutex);
-    auto updateBool = [&](bool& field) {
-        bool parsed = false;
-        if (parseBoolString(value, parsed)) field = parsed;
-    };
-    auto updateInt = [&](int& field, int lo, int hi) {
-        int parsed = 0;
-        if (parseIntString(value, parsed)) field = std::clamp(parsed, lo, hi);
-    };
-    auto updateDouble = [&](double& field, double lo, double hi) {
-        double parsed = 0.0;
-        if (parseDoubleString(value, parsed)) field = std::clamp(parsed, lo, hi);
-    };
+    {
+        std::lock_guard lock(m_configMutex);
+        auto updateBool = [&](bool& field) {
+            bool parsed = false;
+            if (parseBoolString(value, parsed)) field = parsed;
+        };
+        auto updateInt = [&](int& field, int lo, int hi) {
+            int parsed = 0;
+            if (parseIntString(value, parsed)) field = std::clamp(parsed, lo, hi);
+        };
+        auto updateDouble = [&](double& field, double lo, double hi) {
+            double parsed = 0.0;
+            if (parseDoubleString(value, parsed)) field = std::clamp(parsed, lo, hi);
+        };
 
-    if (key == "style") {
-        m_config.style = parseStyleValue(value, m_config.style);
-    } else if (key == "widgetShown") {
-        m_config.widgetShown = parseWidgetShownValue(value, m_config.widgetShown);
-    } else if (key == "offhandSlotBehavior") {
-        m_config.offhandSlotBehavior = parseOffhandBehaviorValue(value, m_config.offhandSlotBehavior);
-    } else if (key == "durabilityDisplay") {
-        m_config.durabilityDisplay = parseDurabilityDisplayValue(value, m_config.durabilityDisplay);
-    } else if (key == "reversed") {
-        updateBool(m_config.reversed);
-    } else if (key == "iconsShown") {
-        updateBool(m_config.iconsShown);
-    } else if (key == "offHandDurability") {
-        updateBool(m_config.offHandDurability);
-    } else if (key == "mainHandDurability") {
-        updateBool(m_config.mainHandDurability);
-    } else if (key == "anchor") {
-        m_config.anchor = parseAnchorValue(value, m_config.anchor);
-    } else if (key == "side") {
-        m_config.side = parseSideValue(value, m_config.side);
-    } else if (key == "orientation") {
-        m_config.orientation = parseOrientationValue(value, m_config.orientation);
-    } else if (key == "offsetX") {
-        updateInt(m_config.offsetX, -1000, 1000);
-    } else if (key == "offsetY") {
-        updateInt(m_config.offsetY, -1000, 1000);
-    } else if (key == "playBreakSound") {
-        updateBool(m_config.playBreakSound);
-    } else if (key == "warningShown") {
-        updateBool(m_config.warningShown);
-    } else if (key == "warningBobIntensity") {
-        updateInt(m_config.warningBobIntensity, 0, 20);
-    } else if (key == "minDurabilityValue") {
-        updateInt(m_config.minDurabilityValue, 0, 1000);
-    } else if (key == "minDurabilityPercentage") {
-        updateDouble(m_config.minDurabilityPercentage, 0.0, 1.0);
-    } else {
-        return false;
+        if (key == "style") {
+            m_config.style = parseStyleValue(value, m_config.style);
+        } else if (key == "widgetShown") {
+            m_config.widgetShown = parseWidgetShownValue(value, m_config.widgetShown);
+        } else if (key == "offhandSlotBehavior") {
+            m_config.offhandSlotBehavior = parseOffhandBehaviorValue(value, m_config.offhandSlotBehavior);
+        } else if (key == "durabilityDisplay") {
+            m_config.durabilityDisplay = parseDurabilityDisplayValue(value, m_config.durabilityDisplay);
+        } else if (key == "reversed") {
+            updateBool(m_config.reversed);
+        } else if (key == "iconsShown") {
+            updateBool(m_config.iconsShown);
+        } else if (key == "offHandDurability") {
+            updateBool(m_config.offHandDurability);
+        } else if (key == "mainHandDurability") {
+            updateBool(m_config.mainHandDurability);
+        } else if (key == "anchor") {
+            m_config.anchor = parseAnchorValue(value, m_config.anchor);
+        } else if (key == "side") {
+            m_config.side = parseSideValue(value, m_config.side);
+        } else if (key == "orientation") {
+            m_config.orientation = parseOrientationValue(value, m_config.orientation);
+        } else if (key == "offsetX") {
+            updateInt(m_config.offsetX, -1000, 1000);
+        } else if (key == "offsetY") {
+            updateInt(m_config.offsetY, -1000, 1000);
+        } else if (key == "playBreakSound") {
+            updateBool(m_config.playBreakSound);
+        } else if (key == "warningShown") {
+            updateBool(m_config.warningShown);
+        } else if (key == "warningBobIntensity") {
+            updateInt(m_config.warningBobIntensity, 0, 20);
+        } else if (key == "minDurabilityValue") {
+            updateInt(m_config.minDurabilityValue, 0, 1000);
+        } else if (key == "minDurabilityPercentage") {
+            updateDouble(m_config.minDurabilityPercentage, 0.0, 1.0);
+        } else {
+            return false;
+        }
     }
+
+    // Publish the new values back to the menu schema. Slider changes are debounced
+    // so the menu does not rebuild and cancel the slider while it is being dragged.
+    if (isSliderConfigKey(key)) scheduleSchemaRefresh();
+    else onMenuRegistered();
     return true;
+}
+
+void ArmorHudModule::scheduleSchemaRefresh() {
+    std::lock_guard lock(m_schemaMutex);
+    m_schemaRefreshPending = true;
+    m_schemaRefreshDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(180);
+}
+
+void ArmorHudModule::onPoll() {
+    bool refresh = false;
+    {
+        std::lock_guard lock(m_schemaMutex);
+        if (m_schemaRefreshPending && std::chrono::steady_clock::now() >= m_schemaRefreshDeadline) {
+            m_schemaRefreshPending = false;
+            refresh = true;
+        }
+    }
+    if (refresh) onMenuRegistered();
 }
 
 void ArmorHudModule::loadConfig(const nlohmann::json& j) {

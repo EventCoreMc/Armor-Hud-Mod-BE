@@ -13,9 +13,11 @@
 static void onModuleToggle(std::string_view module_id, bool enabled) {
     auto* mod = ModuleRegistry::get().find(module_id);
     if (!mod) return;
-    mod->setMasterEnabled(enabled);
+    if (!mod->onMenuConfigChanged("enabled", enabled ? "true" : "false")) {
+        mod->setMasterEnabled(enabled);
+        mod->onMenuRegistered();
+    }
     armor_durability_status::config::ConfigManager::get().save();
-    mod->onMenuRegistered();
 }
 
 static void onModuleKeybind(std::string_view module_id, std::string_view key, bool isDown) {

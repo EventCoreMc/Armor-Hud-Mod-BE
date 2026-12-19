@@ -4,6 +4,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -29,6 +30,7 @@ public:
     void onInit() override;
     void onDisable() override;
     void onFrame() override;
+    void onPoll() override;
     void onMenuRegistered() override;
     bool onMenuConfigChanged(std::string_view key, std::string_view value) override;
     void loadConfig(const nlohmann::json& j) override;
@@ -93,9 +95,15 @@ private:
 
     Config snapshotConfig() const;
     void maybePlayWarningSound(const Config& config, const FrameState& frame);
+    void scheduleSchemaRefresh();
 
     mutable std::mutex m_configMutex;
     Config m_config;
+
+    // Serializes schema updates and debounces slider changes so the menu is not rebuilt mid-drag.
+    std::mutex m_schemaMutex;
+    std::chrono::steady_clock::time_point m_schemaRefreshDeadline{};
+    bool m_schemaRefreshPending = false;
 
     std::mutex m_frameMutex;
     FrameState m_frame;
