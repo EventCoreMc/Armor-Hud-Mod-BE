@@ -58,6 +58,14 @@ constexpr const char* kHotbarStartCapPath = "textures/ui/hotbar_start_cap";
 constexpr const char* kHotbarEndCapPath = "textures/ui/hotbar_end_cap";
 constexpr float kHotbarTileWidth = 20.0f;
 constexpr float kHotbarTileHeight = 22.0f;
+// Hotbar slot tile (20x22): opaque frame around the 16x16 middle (x 2..17, y 3..18).
+// The middle colour and alpha are the tile texture's own (39,37,5 at alpha 186/255),
+// the same transparency the vanilla hotbar slot shows.
+constexpr float kHotbarInteriorX0 = 2.0f;
+constexpr float kHotbarInteriorX1 = 18.0f;
+constexpr float kHotbarInteriorY0 = 3.0f;
+constexpr float kHotbarInteriorY1 = 19.0f;
+constexpr float kHotbarInteriorAlpha = 186.0f / 255.0f;
 constexpr const char* kArmorSlotOverlayPath = "textures/ui/armors_slot_overlay";
 constexpr std::size_t kArmorSlotOverlayFrames = 4;
 constexpr int kDurabilityBarMaxPixels = 13;
@@ -582,10 +590,10 @@ void drawImage(void* context, const ClientTexture& texture, const UiVec2& positi
     if (context && fn) fn(context, texture, position, size, uv, uvSize, false);
 }
 
-void fillRectangle(void* context, const RectangleArea& rect, const Color& color) {
-    using Fn = void (*)(void*, const RectangleArea&, const Color&);
+void fillRectangle(void* context, const RectangleArea& rect, const Color& color, float alpha = 1.0f) {
+    using Fn = void (*)(void*, const RectangleArea&, const Color&, float);
     const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextFillRectangle);
-    if (context && fn) fn(context, rect, color);
+    if (context && fn) fn(context, rect, color, alpha);
 }
 
 void flushImages(void* context, float alpha = 1.0f) {
@@ -736,7 +744,7 @@ void drawPanel(void* context, float nx, float ny, float widthGui, float heightGu
 
     const int r = std::min(radius, std::min(iw / 2, ih / 2));
     auto rect = [&](float x0, float y0, float x1, float y1, const Color& color) {
-        if (x1 > x0 && y1 > y0) fillRectangle(context, {nx + x0, nx + x1, ny + y0, ny + y1}, color);
+        if (x1 > x0 && y1 > y0) fillRectangle(context, {nx + x0, nx + x1, ny + y0, ny + y1}, color, color.a);
     };
 
     // Rounded corner rows (1 px border outline).
@@ -800,6 +808,41 @@ void drawHotbarSlice(void* context, const ClientTexture& texture,
               {srcW / kHotbarTileWidth, srcH / kHotbarTileHeight});
 }
 
+// Draws one hotbar tile cell (tile pixels srcX/srcY/w/h, drawn 1:1) with an opaque
+// frame from the texture and its middle filled by fillRectangle at the hotbar's own
+// middle alpha. The tile's translucent middle pixels are never drawn from the
+// texture, so the middle is as transparent as the vanilla hotbar slot even when
+// the image flush does not blend texture alpha.
+void drawHotbarCell(void* context, const ClientTexture& tile,
+                    float dstX, float dstY, float srcX, float srcY, float w, float h) {
+    if (w <= 0.0f || h <= 0.0f) return;
+    const float sx0 = srcX;
+    const float sx1 = srcX + w;
+    const float sy0 = srcY;
+    const float sy1 = srcY + h;
+    const float dx = dstX - srcX;
+    const float dy = dstY - srcY;
+    auto slice = [&](float x0, float y0, float x1, float y1) {
+        if (x1 <= x0 || y1 <= y0) return;
+        drawHotbarSlice(context, tile, dx + x0, dy + y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
+    };
+    const float ix0 = std::max(sx0, kHotbarInteriorX0);
+    const float ix1 = std::min(sx1, kHotbarInteriorX1);
+    const float iy0 = std::max(sy0, kHotbarInteriorY0);
+    const float iy1 = std::min(sy1, kHotbarInteriorY1);
+    // Frame rows above/below the middle (includes the black cap rows) and the
+    // frame columns beside the middle.
+    slice(sx0, sy0, sx1, iy0);
+    slice(sx0, iy1, sx1, sy1);
+    slice(sx0, iy0, ix0, iy1);
+    slice(ix1, iy0, sx1, iy1);
+    if (ix1 > ix0 && iy1 > iy0) {
+        constexpr Color kInteriorColor{39.0f / 255.0f, 37.0f / 255.0f, 5.0f / 255.0f, 1.0f};
+        fillRectangle(context, {dx + ix0, dx + ix1, dy + iy0, dy + iy1},
+                      kInteriorColor, kHotbarInteriorAlpha);
+    }
+}
+
 bool getHotbarTile(void* context, int cell, ClientTexture& out) {
     const char* path = kHotbarPiecePaths[static_cast<std::size_t>(std::clamp(cell, 0, 3))];
     TexturePtr tex = getTexture(context, ResourceLocation(path));
@@ -810,8 +853,9 @@ bool getHotbarTile(void* context, int cell, ClientTexture& out) {
 }
 
 // Old fast method: Bedrock's built-in hotbar slot textures (no resource pack).
-// All tiles and caps are drawn first and flushed once with their own texture alpha,
-// like the vanilla hotbar: opaque frame and a semi-transparent dark-yellow interior.
+// Tiles and caps are queued as image draws and flushed once; each tile's frame
+// comes opaque from the texture and its middle is filled at the hotbar's own
+// dark-yellow transparency (see drawHotbarCell).
 // Horizontal: tiles side by side with the start/end caps on the left/right ends.
 // Vertical: each 20x22 tile is dissected; the black top row (0) and bottom row (21)
 // stay only on the first and last slot so interior slots connect into one strip.
@@ -841,7 +885,7 @@ bool drawHotbarTiles(void* context, float ox, float oy, float stripX, float stri
             } else if (cell == count - 1) {
                 h = th - 1.0f; // keeps the bottom cap row 21
             }
-            drawHotbarSlice(context, tile, ax, dstY, tw, h, 0.0f, srcY, tw, h);
+            drawHotbarCell(context, tile, ax, dstY, 0.0f, srcY, tw, h);
             drewAny = true;
         }
         if (!drewAny) return false;
@@ -856,7 +900,7 @@ bool drawHotbarTiles(void* context, float ox, float oy, float stripX, float stri
     for (int i = 0; i < count; ++i) {
         ClientTexture tile{};
         if (!getHotbarTile(context, i, tile)) continue;
-        drawHotbarSlice(context, tile, ax + kStepGui * static_cast<float>(i), ay, tw, th, 0.0f, 0.0f, tw, th);
+        drawHotbarCell(context, tile, ax + kStepGui * static_cast<float>(i), ay, 0.0f, 0.0f, tw, th);
         drewAny = true;
     }
     if (!drewAny) return false;
@@ -905,7 +949,7 @@ bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, f
             } else if (cell == count - 1) {
                 w = tw - 2.0f;
             }
-            drawHotbarSlice(context, tile, dstX, ay, w, th, srcX, 0.0f, w, th);
+            drawHotbarCell(context, tile, dstX, ay, srcX, 0.0f, w, th);
             drewAny = true;
         }
         if (!drewAny) return false;
@@ -935,7 +979,7 @@ bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, f
         } else if (cell == count - 1) {
             h = th - 4.0f; // rows 1..18
         }
-        drawHotbarSlice(context, tile, ax, dstY, tw, h, 0.0f, srcY, tw, h);
+        drawHotbarCell(context, tile, ax, dstY, 0.0f, srcY, tw, h);
         drewAny = true;
     }
     if (!drewAny) return false;
