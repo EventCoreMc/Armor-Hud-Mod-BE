@@ -48,7 +48,7 @@ A native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, ta
 
 ## Bedrock notes
 
-- Slots use the old layout method: 20 x 22 GUI-unit cells, item icons 16 x 16 at inset (2, 3), 20 px horizontal step and 22 px vertical step. Hotbar style draws each cell with Bedrock's built-in hotbar textures and end caps. Offhand Slot trims the outer corners of the first and last hotbar cells. Background opacity is lowered so the slots look more see-through, like the Minecraft hotbar.
+- Slots use the old layout method: 20 x 22 GUI-unit cells, item icons 16 x 16 at inset (2, 3), 20 px horizontal step and 22 px vertical step. Hotbar style draws each cell with Bedrock's built-in hotbar textures and end caps. Offhand Slot draws full hotbar cells with the vanilla start and end caps on the outer ends, so the corners look rounded like the reference HUD. Background opacity is lowered so the slots look more see-through, like the Minecraft hotbar.
 - The widget is anchored to Bedrock's touch hotbar geometry (9 slots + `...` button, 203 x 22 GUI units) while preserving uku's spacing and offsets relative to the hotbar.
 - X and Y offsets move the widget for every anchor, including the default Hotbar anchor.
 - Main-arm layout assumes right-handed (Bedrock default).

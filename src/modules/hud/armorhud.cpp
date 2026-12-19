@@ -779,6 +779,27 @@ void drawPanel(void* context, float nx, float ny, float widthGui, float heightGu
     }
 }
 
+// Places the vanilla hotbar start and end caps on the outer ends of a horizontal strip.
+bool drawHotbarCaps(void* context, float ax, float ay, int count) {
+    if (count <= 0) return false;
+    TexturePtr startCap = getTexture(context, ResourceLocation(kHotbarStartCapPath));
+    TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
+    if (!startCap.clientTexture && !endCap.clientTexture) return false;
+    const float firstX = ax - 1.0f;
+    const float lastX = ax + kStepGui * static_cast<float>(count);
+    bool drewCap = false;
+    if (startCap.clientTexture) {
+        drawImage(context, startCap.getClientTexture(), {firstX, ay}, {1.0f, kSizeGui});
+        drewCap = true;
+    }
+    if (endCap.clientTexture) {
+        drawImage(context, endCap.getClientTexture(), {lastX, ay}, {1.0f, kSizeGui});
+        drewCap = true;
+    }
+    if (drewCap) flushImages(context, kHotbarCapAlpha);
+    return drewCap;
+}
+
 // Old fast method: Bedrock's built-in hotbar slot textures (no resource pack).
 bool drawHotbarTiles(void* context, float ox, float oy, float stripX, float stripY, int count, bool vertical) {
     if (count <= 0) return false;
@@ -795,24 +816,7 @@ bool drawHotbarTiles(void* context, float ox, float oy, float stripX, float stri
         drewAny = true;
     }
     if (!drewAny) return false;
-    if (!vertical) {
-        TexturePtr startCap = getTexture(context, ResourceLocation(kHotbarStartCapPath));
-        TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
-        if (startCap.clientTexture || endCap.clientTexture) {
-            const float firstX = stripX;
-            const float lastX = stripX + kStepGui * static_cast<float>(count);
-            bool drewCap = false;
-            if (startCap.clientTexture) {
-                drawImage(context, startCap.getClientTexture(), {ox + firstX - 1.0f, oy + stripY}, {1.0f, kSizeGui});
-                drewCap = true;
-            }
-            if (endCap.clientTexture) {
-                drawImage(context, endCap.getClientTexture(), {ox + lastX, oy + stripY}, {1.0f, kSizeGui});
-                drewCap = true;
-            }
-            if (drewCap) flushImages(context, kHotbarCapAlpha);
-        }
-    }
+    if (!vertical) drawHotbarCaps(context, ox + stripX, oy + stripY, count);
     return true;
 }
 
@@ -836,8 +840,9 @@ bool getHotbarTile(void* context, int cell, ClientTexture& out) {
     return true;
 }
 
-// Offhand Slot style: the old per-cell hotbar tiles with rounded outer corners.
-// Only the first and last cells are trimmed; middle cells stay full hotbar slots.
+// Offhand Slot style: full hotbar cells with the vanilla start and end caps on the
+// outer ends, like the offhand slot corners in uku's HUD. Vertical strips trim the
+// top and bottom corners instead.
 bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, float y0, int count, bool vertical) {
     if (count <= 0) return false;
     constexpr int radius = kHotbarCornerRadius;
@@ -848,6 +853,21 @@ bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, f
     const float ay = oy + y0;
     const float bodyY = static_cast<float>(trimRows);
     const float bodyH = th - 2.0f * static_cast<float>(trimRows);
+
+    if (!vertical) {
+        bool drewAny = false;
+        for (int cell = 0; cell < count; ++cell) {
+            ClientTexture tile{};
+            if (!getHotbarTile(context, cell, tile)) continue;
+            drawHotbarSlice(context, tile, ax + kStepGui * static_cast<float>(cell), ay, tw, th,
+                            0.0f, 0.0f, tw, th);
+            flushImages(context, kHotbarSlotAlpha);
+            drewAny = true;
+        }
+        if (!drewAny) return false;
+        drawHotbarCaps(context, ax, ay, count);
+        return true;
+    }
 
     if (count == 1) {
         ClientTexture tile{};
@@ -862,48 +882,6 @@ bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, f
                             inset, syB, tw - 2.0f * inset, 1.0f);
         }
         drawHotbarSlice(context, tile, ax, ay + bodyY, tw, bodyH, 0.0f, bodyY, tw, bodyH);
-        flushImages(context, kHotbarSlotAlpha);
-        return true;
-    }
-
-    if (!vertical) {
-        // First cell: round the two left corners.
-        ClientTexture first{};
-        if (!getHotbarTile(context, 0, first)) return false;
-        for (int y = 0; y < trimRows; ++y) {
-            const float inset = static_cast<float>(trimRows - y);
-            const float sy = static_cast<float>(y);
-            const float syB = th - 1.0f - sy;
-            drawHotbarSlice(context, first, ax + inset, ay + sy, tw - inset, 1.0f,
-                            inset, sy, tw - inset, 1.0f);
-            drawHotbarSlice(context, first, ax + inset, ay + syB, tw - inset, 1.0f,
-                            inset, syB, tw - inset, 1.0f);
-        }
-        drawHotbarSlice(context, first, ax, ay + bodyY, tw, bodyH, 0.0f, bodyY, tw, bodyH);
-        flushImages(context, kHotbarSlotAlpha);
-
-        for (int cell = 1; cell < count - 1; ++cell) {
-            ClientTexture mid{};
-            if (!getHotbarTile(context, cell, mid)) continue;
-            drawHotbarSlice(context, mid, ax + kStepGui * static_cast<float>(cell), ay, tw, th,
-                            0.0f, 0.0f, tw, th);
-            flushImages(context, kHotbarSlotAlpha);
-        }
-
-        // Last cell: round the two right corners.
-        ClientTexture last{};
-        if (!getHotbarTile(context, count - 1, last)) return false;
-        const float lx = ax + kStepGui * static_cast<float>(count - 1);
-        for (int y = 0; y < trimRows; ++y) {
-            const float inset = static_cast<float>(trimRows - y);
-            const float sy = static_cast<float>(y);
-            const float syB = th - 1.0f - sy;
-            drawHotbarSlice(context, last, lx, ay + sy, tw - inset, 1.0f,
-                            0.0f, sy, tw - inset, 1.0f);
-            drawHotbarSlice(context, last, lx, ay + syB, tw - inset, 1.0f,
-                            0.0f, syB, tw - inset, 1.0f);
-        }
-        drawHotbarSlice(context, last, lx, ay + bodyY, tw, bodyH, 0.0f, bodyY, tw, bodyH);
         flushImages(context, kHotbarSlotAlpha);
         return true;
     }
