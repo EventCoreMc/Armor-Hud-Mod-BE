@@ -66,7 +66,6 @@ constexpr float kHotbarTileHeight = 22.0f;
 constexpr int kHotbarCornerRadius = 5;
 constexpr const char* kArmorSlotOverlayPath = "textures/ui/armors_slot_overlay";
 constexpr std::size_t kArmorSlotOverlayFrames = 4;
-constexpr const char* kWarningImageId = "armor_durability_status.warn";
 constexpr int kDurabilityBarMaxPixels = 13;
 constexpr int kDurabilityBarRows = 2;
 constexpr int kDurabilityBarStageCount = kDurabilityBarMaxPixels + 1;
@@ -99,7 +98,6 @@ const unsigned char kMinecraftFont[] = {
 };
 constexpr const char* kMinecraftFontId = "armor_durability_status.minecraft";
 std::atomic_bool minecraftFontRegistered{false};
-std::atomic_bool warningImageRegistered{false};
 
 void ensureMinecraftFont() {
     if (minecraftFontRegistered.load(std::memory_order_acquire)) return;
@@ -201,10 +199,6 @@ Rgb barColorRgb(int damage, int maxDamage) {
 std::uint32_t argbOpaque(Rgb rgb) {
     return 0xFF000000u | (static_cast<std::uint32_t>(rgb.r) << 16) |
            (static_cast<std::uint32_t>(rgb.g) << 8) | static_cast<std::uint32_t>(rgb.b);
-}
-
-Color colorFromRgb(Rgb rgb, float alpha = 1.0f) {
-    return {rgb.r / 255.0f, rgb.g / 255.0f, rgb.b / 255.0f, alpha};
 }
 
 // Same as vanilla ItemStack#getBarWidth: round(13 - damage * 13 / maxDamage), clamped 0..13.
@@ -969,51 +963,6 @@ constexpr Rgb kWarningPalette[9] = {
     {116, 10, 10},
 };
 
-// Code-generated RGBA warning image, registered with the overlay once.
-// This replaces dozens of per-pixel native rectangles with one cached overlay image.
-std::array<std::uint8_t, 8 * 8 * 4> buildWarningRgba() {
-    std::array<std::uint8_t, 8 * 8 * 4> pixels{};
-    for (int y = 0; y < 8; ++y) {
-        for (int x = 0; x < 8; ++x) {
-            const std::uint8_t index = kWarningPixels[y][x];
-            if (index == 0) continue;
-            const Rgb color = kWarningPalette[index];
-            const std::size_t offset = static_cast<std::size_t>((y * 8 + x) * 4);
-            pixels[offset] = color.r;
-            pixels[offset + 1] = color.g;
-            pixels[offset + 2] = color.b;
-            pixels[offset + 3] = 255;
-        }
-    }
-    return pixels;
-}
-
-void ensureWarningImage() {
-    if (warningImageRegistered.load(std::memory_order_acquire)) return;
-    static const std::array<std::uint8_t, 8 * 8 * 4> pixels = buildWarningRgba();
-    if (pl::modmenu::registerImage(kWarningImageId,
-            std::span<const unsigned char>(pixels.data(), pixels.size()), 8, 8)) {
-        warningImageRegistered.store(true, std::memory_order_release);
-    }
-}
-
-// Fallback only used if the overlay cannot register images.
-void drawWarningIcon(void* context, float nx, float ny) {
-    for (int row = 0; row < 8; ++row) {
-        int col = 0;
-        while (col < 8) {
-            const std::uint8_t index = kWarningPixels[row][col];
-            if (index == 0) { ++col; continue; }
-            int end = col + 1;
-            while (end < 8 && kWarningPixels[row][end] == index) ++end;
-            fillRectangle(context,
-                {nx + static_cast<float>(col), nx + static_cast<float>(end), ny + static_cast<float>(row), ny + static_cast<float>(row + 1)},
-                colorFromRgb(kWarningPalette[index], 1.0f));
-            col = end;
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Runtime item info
 // ---------------------------------------------------------------------------
@@ -1134,7 +1083,6 @@ ArmorHudModule::~ArmorHudModule() {
 
 void ArmorHudModule::onInit() {
     ensureMinecraftFont();
-    ensureWarningImage();
     baseActorRenderContextCtor = reinterpret_cast<BaseActorRenderContextCtorFn>(
         mem::resolve(mem::SignatureId::BaseActorRenderContextCtor));
     nbtTreeFind = reinterpret_cast<NbtTreeFindFn>(mem::resolve(mem::SignatureId::NbtTreeFind));
@@ -1697,7 +1645,6 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     std::array<ItemDraw, 4> itemDraws{};
     int itemDrawCount = 0;
     frame.texts.reserve(24);
-    frame.warningsNative = !warningImageRegistered.load(std::memory_order_acquire);
     auto addWarning = [&](float xGui, float yGui) {
         if (frame.warningCount < static_cast<int>(frame.warnings.size())) {
             frame.warnings[static_cast<std::size_t>(frame.warningCount++)] = {xGui, yGui};
@@ -1906,18 +1853,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
         }
     }
 
-    // Durability bars are drawn as overlay rectangles in onFrame().
-
-    // Warning icons: overlay image when available, otherwise native fallback.
-    bool drewNativeWarnings = false;
-    if (frame.warningsNative) {
-        for (int i = 0; i < frame.warningCount; ++i) {
-            const WarningSpec& warning = frame.warnings[static_cast<std::size_t>(i)];
-            drawWarningIcon(context, ox + warning.xGui, oy + warning.yGui);
-            drewNativeWarnings = true;
-        }
-    }
-    if (drewNativeWarnings) flushImages(context);
+    // Durability bars and warning icons are drawn as overlay rectangles in onFrame().
 
     {
         std::lock_guard lock(m_frameMutex);
@@ -1931,7 +1867,6 @@ void ArmorHudModule::renderNative(void* context, void* client) {
 void ArmorHudModule::onFrame() {
     if (!enabled) return;
     ensureMinecraftFont();
-    ensureWarningImage();
 
     if (!armor_durability_status::launcher::isHudScreenOpen()) {
         pl::modmenu::submitDrawCommands(moduleId, std::span<const pl::modmenu::DrawCommand>{});
@@ -1953,7 +1888,7 @@ void ArmorHudModule::onFrame() {
     const float fontSize = kTextSizeGui * scale;
     const bool fontReady = minecraftFontRegistered.load(std::memory_order_acquire);
     std::vector<pl::modmenu::DrawCommand> commands;
-    commands.reserve(frame.texts.size() + static_cast<std::size_t>(frame.warningCount) +
+    commands.reserve(frame.texts.size() + static_cast<std::size_t>(frame.warningCount) * 40 +
                      static_cast<std::size_t>(frame.barCount) * 2);
     if (frame.barCount > 0) {
         // Flat 13x2 pixel bar built from code rectangles: black track plus a
@@ -2001,19 +1936,38 @@ void ArmorHudModule::onFrame() {
         if (fontReady) command.fontId = kMinecraftFontId;
         commands.push_back(std::move(command));
     }
-    if (!frame.warningsNative && frame.warningCount > 0) {
-        const float warningPx = std::round(kWarningSizeGui * scale);
+    if (frame.warningCount > 0) {
+        // 8x8 warning icon built from code rectangles snapped to whole pixels,
+        // so bobbing moves clean pixel steps with no image filtering or blur.
         for (int i = 0; i < frame.warningCount; ++i) {
             const WarningSpec& warning = frame.warnings[static_cast<std::size_t>(i)];
-            pl::modmenu::DrawCommand command;
-            command.type = pl::modmenu::DrawCommandType::Image;
-            command.imageId = kWarningImageId;
-            command.color = 0xFFFFFFFFu;
-            command.x = std::round((frame.originX + warning.xGui) * scale);
-            command.y = std::round((frame.originY + warning.yGui) * scale);
-            command.w = warningPx;
-            command.h = warningPx;
-            commands.push_back(std::move(command));
+            const float wx = frame.originX + warning.xGui;
+            const float wy = frame.originY + warning.yGui;
+            for (int row = 0; row < 8; ++row) {
+                const float y0 = std::round((wy + static_cast<float>(row)) * scale);
+                const float y1 = std::round((wy + static_cast<float>(row + 1)) * scale);
+                if (y1 <= y0) continue;
+                int col = 0;
+                while (col < 8) {
+                    const std::uint8_t index = kWarningPixels[row][col];
+                    if (index == 0) { ++col; continue; }
+                    int end = col + 1;
+                    while (end < 8 && kWarningPixels[row][end] == index) ++end;
+                    const float x0 = std::round((wx + static_cast<float>(col)) * scale);
+                    const float x1 = std::round((wx + static_cast<float>(end)) * scale);
+                    if (x1 > x0) {
+                        pl::modmenu::DrawCommand pixel;
+                        pixel.type = pl::modmenu::DrawCommandType::RectFilled;
+                        pixel.color = argbOpaque(kWarningPalette[index]);
+                        pixel.x = x0;
+                        pixel.y = y0;
+                        pixel.w = x1 - x0;
+                        pixel.h = y1 - y0;
+                        commands.push_back(std::move(pixel));
+                    }
+                    col = end;
+                }
+            }
         }
     }
     pl::modmenu::submitDrawCommands(moduleId, commands);

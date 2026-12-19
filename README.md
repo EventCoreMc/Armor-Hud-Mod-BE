@@ -7,7 +7,7 @@ A native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, ta
 - Flat pixel durability bars on armor pieces in all 14 states (hidden at full durability, then 13 px down to 1 px, and the 0 px empty black track just before breaking), built from code-drawn rectangles with the reference colors and 13x2 texture (colored top row, black track), plus Bar / Numeric / Percentage durability display.
 - Off-hand durability text and low-durability warning; optional main-hand durability text with an outline above the selected hotbar slot.
 - Warning icon with configurable bobbing and configurable durability thresholds.
-- No resource pack and no external texture files. All slot styles and empty armor-slot icons use the game's own built-in UI textures through the old fast native image method. **Offhand Slot** reuses the built-in hotbar slot textures, sliced with UVs and trimmed at the outer corners. The 8x8 warning icon is generated from C++ pixel data and registered once as an overlay image, so it does not slow the HUD down.
+- No resource pack and no external texture files. All slot styles and empty armor-slot icons use the game's own built-in UI textures through the old fast native image method. **Offhand Slot** reuses the built-in hotbar slot textures, sliced with UVs and trimmed at the outer corners. The 8x8 warning icon and the 13x2 durability bars are drawn from code as pixel-snapped overlay rectangles using the reference palette, so they stay crisp when the icon bobs and need no image files.
 - Handles existing config files from the old split `Armor` / `Hands` modules automatically.
 
 ## Options (defaults match uku3lig/armor-hud)

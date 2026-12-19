@@ -80,7 +80,6 @@ private:
     struct FrameState {
         bool valid = false;
         bool hasPlayer = false;
-        bool warningsNative = false;
         float originX = 0.0f;
         float originY = 0.0f;
         float scale = 0.0f;
