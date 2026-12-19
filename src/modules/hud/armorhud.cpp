@@ -458,8 +458,10 @@ public:
     std::uint64_t fullHash = 0;
 
     explicit ResourceLocation(std::string_view value) : path(value) {
-        constexpr std::uint64_t offset = 1469598103934665603ULL;
-        constexpr std::uint64_t prime = 1099511628211ULL;
+        // FNV-1a offset basis used by the game's ResourceLocation constructor
+        // (0xCBF29CE484222325). A wrong hash makes texture lookups fail.
+        constexpr std::uint64_t offset = 0xCBF29CE484222325ULL;
+        constexpr std::uint64_t prime = 0x100000001B3ULL;
         std::uint64_t hash = offset;
         for (unsigned char ch : path) hash = static_cast<std::uint64_t>(ch) ^ (prime * hash);
         pathHash = hash;
@@ -478,10 +480,14 @@ public:
     }
 };
 
+// Engine layout (0x30 bytes): uint64 hash, string storage (libc++ std::string,
+// 24 bytes), uint32 kind at +0x20 (0 = std::string), padding, pointer at +0x28.
 class HashedString {
 public:
     std::uint64_t hash = 0;
     std::string value;
+    std::uint32_t kind = 0;
+    std::uint32_t reserved = 0;
     mutable const HashedString* lastMatch = nullptr;
 
     explicit HashedString(const char* text) : value(text ? text : "") {
@@ -600,7 +606,9 @@ void flushImages(void* context, float alpha = 1.0f) {
     using Fn = void (*)(void*, const Color&, float, const HashedString&);
     const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextFlushImages);
     if (!context || !fn) return;
-    static const HashedString material("ui_flush");
+    // An empty name makes the engine pick its default UI image material
+    // ("ui_textured_and_glcolor"); "ui_flush" is not a material in 1.26.70.
+    static const HashedString material("");
     static constexpr Color color{1.0f, 1.0f, 1.0f, 1.0f};
     fn(context, color, alpha, material);
 }
@@ -729,71 +737,105 @@ int getSelectedHotbarSlot(void* player) {
 // Code-drawn art
 // ---------------------------------------------------------------------------
 
-// Fallback panel used only if the built-in hotbar textures are missing.
-void drawPanel(void* context, float nx, float ny, float widthGui, float heightGui, bool vertical, int count) {
-    if (widthGui <= 1.0f || heightGui <= 1.0f) return;
-    const int iw = std::max(2, static_cast<int>(std::lround(widthGui)));
-    const int ih = std::max(2, static_cast<int>(std::lround(heightGui)));
-    const int radius = 3;
-    const bool dividers = true;
-    const Color border = {0.0f, 0.0f, 0.0f, 0.68f};
-    const Color fill = {0.03f, 0.03f, 0.03f, 0.42f};
-    const Color highlight = {1.0f, 1.0f, 1.0f, 0.06f};
-    const Color innerShadow = {0.0f, 0.0f, 0.0f, 0.16f};
-    const Color divider = {0.0f, 0.0f, 0.0f, 0.26f};
-
-    const int r = std::min(radius, std::min(iw / 2, ih / 2));
-    auto rect = [&](float x0, float y0, float x1, float y1, const Color& color) {
-        if (x1 > x0 && y1 > y0) fillRectangle(context, {nx + x0, nx + x1, ny + y0, ny + y1}, color, color.a);
+// Hotbar-look fallback: if the built-in slot textures cannot be loaded, each
+// slot is drawn with solid rectangles copied from the 20x22 hotbar slot tile:
+// black cap rows, gray frame bands and the dark-yellow middle at alpha 186/255.
+void drawHotbarFallbackCell(void* context, float nx, float ny, float srcX, float srcY, float w, float h) {
+    if (w <= 0.0f || h <= 0.0f) return;
+    const float dx = nx - srcX;
+    const float dy = ny - srcY;
+    const float fx0 = srcX;
+    const float fy0 = srcY;
+    const float fx1 = srcX + w;
+    const float fy1 = srcY + h;
+    auto band = [&](float x0, float y0, float x1, float y1, const Color& color) {
+        x0 = std::max(x0, fx0);
+        x1 = std::min(x1, fx1);
+        y0 = std::max(y0, fy0);
+        y1 = std::min(y1, fy1);
+        if (x1 > x0 && y1 > y0) fillRectangle(context, {dx + x0, dx + x1, dy + y0, dy + y1}, color, color.a);
     };
+    constexpr float kLight = 150.0f / 255.0f;
+    constexpr float kDark = 93.0f / 255.0f;
+    constexpr float kMid = 126.0f / 255.0f;
+    const Color black{0.0f, 0.0f, 0.0f, 1.0f};
+    const Color light{kLight, kLight, kLight, 1.0f};
+    const Color dark{kDark, kDark, kDark, 1.0f};
+    const Color mid{kMid, kMid, kMid, 1.0f};
+    band(0.0f, 0.0f, 20.0f, 1.0f, black);
+    band(0.0f, 1.0f, 20.0f, 2.0f, light);
+    band(0.0f, 2.0f, 20.0f, 3.0f, dark);
+    band(0.0f, 3.0f, 1.0f, 19.0f, light);
+    band(1.0f, 3.0f, 2.0f, 19.0f, dark);
+    band(18.0f, 3.0f, 19.0f, 19.0f, mid);
+    band(19.0f, 3.0f, 20.0f, 19.0f, dark);
+    band(0.0f, 19.0f, 20.0f, 20.0f, mid);
+    band(0.0f, 20.0f, 20.0f, 21.0f, dark);
+    band(0.0f, 21.0f, 20.0f, 22.0f, black);
+    const float ix0 = std::max(kHotbarInteriorX0, fx0);
+    const float ix1 = std::min(kHotbarInteriorX1, fx1);
+    const float iy0 = std::max(kHotbarInteriorY0, fy0);
+    const float iy1 = std::min(kHotbarInteriorY1, fy1);
+    if (ix1 > ix0 && iy1 > iy0) {
+        constexpr Color kInteriorColor{39.0f / 255.0f, 37.0f / 255.0f, 5.0f / 255.0f, 1.0f};
+        fillRectangle(context, {dx + ix0, dx + ix1, dy + iy0, dy + iy1}, kInteriorColor, kHotbarInteriorAlpha);
+    }
+}
 
-    // Rounded corner rows (1 px border outline).
-    for (int row = 0; row < r; ++row) {
-        const int inset = r - 1 - row;
-        const float x0 = static_cast<float>(inset);
-        const float x1 = static_cast<float>(iw - inset);
-        rect(x0, static_cast<float>(row), x1, static_cast<float>(row + 1), border);
-        rect(x0, static_cast<float>(ih - 1 - row), x1, static_cast<float>(ih - row), border);
-    }
-    const float midTop = static_cast<float>(r - 1);
-    const float midBottom = static_cast<float>(ih - r + 1);
-    if (midBottom > midTop) {
-        rect(0.0f, midTop, static_cast<float>(iw), midBottom, border);
-        rect(1.0f, midTop, static_cast<float>(iw - 1), midBottom, fill);
-    }
-    for (int row = 1; row < r; ++row) {
-        const int inset = r - 1 - row;
-        const float x0 = static_cast<float>(inset + 1);
-        const float x1 = static_cast<float>(iw - inset - 1);
-        if (x1 > x0) {
-            rect(x0, static_cast<float>(row), x1, static_cast<float>(row + 1), fill);
-            rect(x0, static_cast<float>(ih - 1 - row), x1, static_cast<float>(ih - row), fill);
-        }
-    }
-
-    // Subtle inner top highlight and bottom shadow.
-    if (ih >= 6 && iw >= 6) {
-        const int inset = r > 1 ? r - 2 : 0;
-        rect(static_cast<float>(inset + 1), 1.0f, static_cast<float>(iw - inset - 1), 2.0f, highlight);
-        rect(static_cast<float>(inset + 1), static_cast<float>(ih - 2), static_cast<float>(iw - inset - 1), static_cast<float>(ih - 1), innerShadow);
-    }
-
-    if (dividers && count > 1) {
-        if (!vertical) {
-            for (int k = 1; k < count; ++k) {
-                const float x = static_cast<float>(k) * kStepGui;
-                if (x > 2.0f && x < static_cast<float>(iw) - 2.0f) {
-                    rect(x, 2.0f, x + 1.0f, static_cast<float>(ih) - 2.0f, divider);
+void drawHotbarFallback(void* context, float nx, float ny, int count, bool vertical, bool roundedCorners) {
+    if (count <= 0) return;
+    const float tw = kHotbarTileWidth;
+    const float th = kHotbarTileHeight;
+    if (!vertical) {
+        for (int cell = 0; cell < count; ++cell) {
+            float srcX = 0.0f;
+            float dstX = nx + kStepGui * static_cast<float>(cell);
+            float w = tw;
+            if (roundedCorners) {
+                if (count == 1) {
+                    srcX = 2.0f;
+                    dstX += 2.0f;
+                    w = tw - 4.0f;
+                } else if (cell == 0) {
+                    srcX = 2.0f;
+                    dstX += 2.0f;
+                    w = tw - 2.0f;
+                } else if (cell == count - 1) {
+                    w = tw - 2.0f;
                 }
             }
-        } else {
-            for (int k = 1; k < count; ++k) {
-                const float y = static_cast<float>(k) * kVerticalStepGui;
-                if (y > 2.0f && y < static_cast<float>(ih) - 2.0f) {
-                    rect(2.0f, y, static_cast<float>(iw) - 2.0f, y + 1.0f, divider);
-                }
-            }
+            drawHotbarFallbackCell(context, dstX, ny, srcX, 0.0f, w, th);
         }
+        return;
+    }
+    for (int cell = 0; cell < count; ++cell) {
+        float srcY = 1.0f;
+        float dstY = ny + 1.0f + kVerticalStepGui * static_cast<float>(cell);
+        float h = th - 2.0f;
+        if (roundedCorners) {
+            if (count == 1) {
+                srcY = 3.0f;
+                dstY = ny + 3.0f;
+                h = th - 4.0f;
+            } else if (cell == 0) {
+                srcY = 3.0f;
+                dstY = ny + 3.0f;
+                h = th - 4.0f;
+            } else if (cell == count - 1) {
+                h = th - 4.0f;
+            }
+        } else if (count == 1) {
+            srcY = 0.0f;
+            dstY = ny;
+            h = th;
+        } else if (cell == 0) {
+            srcY = 0.0f;
+            dstY = ny;
+            h = th - 1.0f;
+        } else if (cell == count - 1) {
+            h = th - 1.0f;
+        }
+        drawHotbarFallbackCell(context, nx, dstY, 0.0f, srcY, tw, h);
     }
 }
 
@@ -843,13 +885,45 @@ void drawHotbarCell(void* context, const ClientTexture& tile,
     }
 }
 
-bool getHotbarTile(void* context, int cell, ClientTexture& out) {
-    const char* path = kHotbarPiecePaths[static_cast<std::size_t>(std::clamp(cell, 0, 3))];
-    TexturePtr tex = getTexture(context, ResourceLocation(path));
-    if (!tex.clientTexture) tex = getTexture(context, ResourceLocation(kHotbarTexturePath));
-    if (!tex.clientTexture) return false;
-    out = tex.getClientTexture();
-    return true;
+// Cached engine texture handles for the built-in hotbar slots, caps and the
+// empty-armor overlay. Missing entries are requested again on later frames
+// until the engine returns a valid texture, then reused (no per-frame lookups).
+struct BuiltinTextures {
+    std::array<TexturePtr, 4> tiles{};
+    TexturePtr startCap{};
+    TexturePtr endCap{};
+    TexturePtr armorOverlay{};
+};
+
+BuiltinTextures& builtinTextures() {
+    static BuiltinTextures textures;
+    return textures;
+}
+
+const ClientTexture* getHotbarTile(void* context, int cell) {
+    BuiltinTextures& textures = builtinTextures();
+    const std::size_t index = static_cast<std::size_t>(std::clamp(cell, 0, 3));
+    TexturePtr& tile = textures.tiles[index];
+    if (!tile.clientTexture) tile = getTexture(context, ResourceLocation(kHotbarPiecePaths[index]));
+    if (!tile.clientTexture) tile = getTexture(context, ResourceLocation(kHotbarTexturePath));
+    if (!tile.clientTexture) return nullptr;
+    return &tile.getClientTexture();
+}
+
+const ClientTexture* getHotbarCap(void* context, bool end) {
+    TexturePtr& cap = end ? builtinTextures().endCap : builtinTextures().startCap;
+    if (!cap.clientTexture) {
+        cap = getTexture(context, ResourceLocation(end ? kHotbarEndCapPath : kHotbarStartCapPath));
+    }
+    if (!cap.clientTexture) return nullptr;
+    return &cap.getClientTexture();
+}
+
+const ClientTexture* getArmorSlotOverlay(void* context) {
+    TexturePtr& overlay = builtinTextures().armorOverlay;
+    if (!overlay.clientTexture) overlay = getTexture(context, ResourceLocation(kArmorSlotOverlayPath));
+    if (!overlay.clientTexture) return nullptr;
+    return &overlay.getClientTexture();
 }
 
 // Old fast method: Bedrock's built-in hotbar slot textures (no resource pack).
@@ -869,8 +943,8 @@ bool drawHotbarTiles(void* context, float ox, float oy, float stripX, float stri
     bool drewAny = false;
     if (vertical) {
         for (int cell = 0; cell < count; ++cell) {
-            ClientTexture tile{};
-            if (!getHotbarTile(context, cell, tile)) continue;
+            const ClientTexture* tile = getHotbarTile(context, cell);
+            if (!tile) continue;
             float srcY = 1.0f;
             float dstY = ay + 1.0f + kVerticalStepGui * static_cast<float>(cell);
             float h = th - 2.0f; // rows 1..20: no black caps between slots
@@ -885,29 +959,33 @@ bool drawHotbarTiles(void* context, float ox, float oy, float stripX, float stri
             } else if (cell == count - 1) {
                 h = th - 1.0f; // keeps the bottom cap row 21
             }
-            drawHotbarCell(context, tile, ax, dstY, 0.0f, srcY, tw, h);
+            drawHotbarCell(context, *tile, ax, dstY, 0.0f, srcY, tw, h);
             drewAny = true;
         }
         if (!drewAny) return false;
         const float bgHeight = kVerticalStepGui * static_cast<float>(count) + 2.0f;
-        TexturePtr startCap = getTexture(context, ResourceLocation(kHotbarStartCapPath));
-        TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
-        if (startCap.clientTexture) drawImage(context, startCap.getClientTexture(), {ax - 1.0f, ay}, {1.0f, bgHeight});
-        if (endCap.clientTexture) drawImage(context, endCap.getClientTexture(), {ax + tw, ay}, {1.0f, bgHeight});
+        if (const ClientTexture* startCap = getHotbarCap(context, false)) {
+            drawImage(context, *startCap, {ax - 1.0f, ay}, {1.0f, bgHeight});
+        }
+        if (const ClientTexture* endCap = getHotbarCap(context, true)) {
+            drawImage(context, *endCap, {ax + tw, ay}, {1.0f, bgHeight});
+        }
         flushImages(context);
         return true;
     }
     for (int i = 0; i < count; ++i) {
-        ClientTexture tile{};
-        if (!getHotbarTile(context, i, tile)) continue;
-        drawHotbarCell(context, tile, ax + kStepGui * static_cast<float>(i), ay, 0.0f, 0.0f, tw, th);
+        const ClientTexture* tile = getHotbarTile(context, i);
+        if (!tile) continue;
+        drawHotbarCell(context, *tile, ax + kStepGui * static_cast<float>(i), ay, 0.0f, 0.0f, tw, th);
         drewAny = true;
     }
     if (!drewAny) return false;
-    TexturePtr startCap = getTexture(context, ResourceLocation(kHotbarStartCapPath));
-    TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
-    if (startCap.clientTexture) drawImage(context, startCap.getClientTexture(), {ax - 1.0f, ay}, {1.0f, kSizeGui});
-    if (endCap.clientTexture) drawImage(context, endCap.getClientTexture(), {ax + kStepGui * static_cast<float>(count), ay}, {1.0f, kSizeGui});
+    if (const ClientTexture* startCap = getHotbarCap(context, false)) {
+        drawImage(context, *startCap, {ax - 1.0f, ay}, {1.0f, kSizeGui});
+    }
+    if (const ClientTexture* endCap = getHotbarCap(context, true)) {
+        drawImage(context, *endCap, {ax + kStepGui * static_cast<float>(count), ay}, {1.0f, kSizeGui});
+    }
     flushImages(context);
     return true;
 }
@@ -932,8 +1010,8 @@ bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, f
     if (!vertical) {
         bool drewAny = false;
         for (int cell = 0; cell < count; ++cell) {
-            ClientTexture tile{};
-            if (!getHotbarTile(context, cell, tile)) continue;
+            const ClientTexture* tile = getHotbarTile(context, cell);
+            if (!tile) continue;
             const float cellX = ax + kStepGui * static_cast<float>(cell);
             float srcX = 0.0f;
             float dstX = cellX;
@@ -949,7 +1027,7 @@ bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, f
             } else if (cell == count - 1) {
                 w = tw - 2.0f;
             }
-            drawHotbarCell(context, tile, dstX, ay, srcX, 0.0f, w, th);
+            drawHotbarCell(context, *tile, dstX, ay, srcX, 0.0f, w, th);
             drewAny = true;
         }
         if (!drewAny) return false;
@@ -963,8 +1041,8 @@ bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, f
     // top/bottom black rows are replaced by the rotated Java offhand caps.
     bool drewAny = false;
     for (int cell = 0; cell < count; ++cell) {
-        ClientTexture tile{};
-        if (!getHotbarTile(context, cell, tile)) continue;
+        const ClientTexture* tile = getHotbarTile(context, cell);
+        if (!tile) continue;
         float srcY = 1.0f;
         float dstY = ay + 1.0f + kVerticalStepGui * static_cast<float>(cell);
         float h = th - 2.0f; // rows 1..20
@@ -979,16 +1057,18 @@ bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, f
         } else if (cell == count - 1) {
             h = th - 4.0f; // rows 1..18
         }
-        drawHotbarCell(context, tile, ax, dstY, 0.0f, srcY, tw, h);
+        drawHotbarCell(context, *tile, ax, dstY, 0.0f, srcY, tw, h);
         drewAny = true;
     }
     if (!drewAny) return false;
     const float midHeight = kVerticalStepGui * static_cast<float>(count) - 4.0f;
     if (midHeight > 0.0f) {
-        TexturePtr startCap = getTexture(context, ResourceLocation(kHotbarStartCapPath));
-        TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
-        if (startCap.clientTexture) drawImage(context, startCap.getClientTexture(), {ax - 1.0f, ay + 3.0f}, {1.0f, midHeight});
-        if (endCap.clientTexture) drawImage(context, endCap.getClientTexture(), {ax + tw, ay + 3.0f}, {1.0f, midHeight});
+        if (const ClientTexture* startCap = getHotbarCap(context, false)) {
+            drawImage(context, *startCap, {ax - 1.0f, ay + 3.0f}, {1.0f, midHeight});
+        }
+        if (const ClientTexture* endCap = getHotbarCap(context, true)) {
+            drawImage(context, *endCap, {ax + tw, ay + 3.0f}, {1.0f, midHeight});
+        }
     }
     flushImages(context);
     addOffhandVerticalCaps(x0, y0, count, addRect);
@@ -1137,9 +1217,8 @@ struct ArmorInfo {
 bool drawEmptyArmorIcons(void* context, float ox, float oy, float stripX, float stripY,
                          const std::array<ArmorInfo, kArmorSlotCount>& entries, int entryCount, bool vertical) {
     if (entryCount <= 0) return false;
-    TexturePtr overlay = getTexture(context, ResourceLocation(kArmorSlotOverlayPath));
-    if (!overlay.clientTexture) return false;
-    const ClientTexture clientTex = overlay.getClientTexture();
+    const ClientTexture* overlay = getArmorSlotOverlay(context);
+    if (!overlay) return false;
     constexpr float frameWidth = 1.0f / static_cast<float>(kArmorSlotOverlayFrames);
     bool drewAny = false;
     for (int i = 0; i < entryCount; ++i) {
@@ -1147,7 +1226,7 @@ bool drawEmptyArmorIcons(void* context, float ox, float oy, float stripX, float 
         if (entry.hasItem || entry.piece < 0 || entry.piece >= 4) continue;
         const float slotX = stripX + (vertical ? 0.0f : kStepGui * static_cast<float>(i));
         const float slotY = stripY + (vertical ? kVerticalStepGui * static_cast<float>(i) : 0.0f);
-        drawImage(context, clientTex,
+        drawImage(context, *overlay,
                   {ox + slotX + kItemInsetXGui, oy + slotY + kItemInsetYGui},
                   {kVanillaItemSize, kVanillaItemSize},
                   {static_cast<float>(entry.piece) * frameWidth, 0.0f}, {frameWidth, 1.0f});
@@ -1820,12 +1899,17 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     if (widgetVisible) {
         if (config.style == Style::Hotbar) {
             if (!drawHotbarTiles(context, ox, oy, widgetX, widgetY, entryCount, vertical)) {
-                drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight, vertical, entryCount);
+                drawHotbarFallback(context, ox + widgetX, oy + widgetY, entryCount, vertical, false);
                 drewBackgroundFill = true;
             }
         } else if (config.style == Style::RoundedCorners) {
             if (!drawRoundedCornerHotbarTiles(context, ox, oy, widgetX, widgetY, entryCount, vertical, addCornerRect)) {
-                drawPanel(context, ox + widgetX, oy + widgetY, widgetWidth, widgetHeight, vertical, entryCount);
+                drawHotbarFallback(context, ox + widgetX, oy + widgetY, entryCount, vertical, true);
+                if (vertical) {
+                    addOffhandVerticalCaps(widgetX, widgetY, entryCount, addCornerRect);
+                } else {
+                    addOffhandHorizontalCaps(widgetX, widgetY, entryCount, addCornerRect);
+                }
                 drewBackgroundFill = true;
             }
         }
