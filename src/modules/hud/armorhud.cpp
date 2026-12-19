@@ -67,7 +67,6 @@ constexpr int kHotbarCornerRadius = 5;
 constexpr const char* kArmorSlotOverlayPath = "textures/ui/armors_slot_overlay";
 constexpr std::size_t kArmorSlotOverlayFrames = 4;
 constexpr const char* kWarningImageId = "armor_durability_status.warn";
-constexpr const char* kDurabilityBarImageIdPrefix = "armor_durability_status.bar";
 constexpr int kDurabilityBarMaxPixels = 13;
 constexpr int kDurabilityBarRows = 2;
 constexpr int kDurabilityBarStageCount = kDurabilityBarMaxPixels + 1;
@@ -101,8 +100,6 @@ const unsigned char kMinecraftFont[] = {
 constexpr const char* kMinecraftFontId = "armor_durability_status.minecraft";
 std::atomic_bool minecraftFontRegistered{false};
 std::atomic_bool warningImageRegistered{false};
-std::array<std::atomic_bool, kDurabilityBarStageCount> durabilityBarStageRegistered{};
-std::atomic_bool durabilityBarImagesRegistered{false};
 
 void ensureMinecraftFont() {
     if (minecraftFontRegistered.load(std::memory_order_acquire)) return;
@@ -140,8 +137,8 @@ struct Rgb {
     std::uint8_t b;
 };
 
-// Fill colors for the 14 durability bar states (0..13 filled pixels), sampled
-// from uku's durability_bar_atlas.png: red -> orange -> yellow -> green.
+// Flat fill colors for the 14 durability bar states (0..13 filled pixels),
+// matching the reference bar strip: red -> orange -> yellow -> green.
 constexpr std::array<Rgb, kDurabilityBarStageCount> kDurabilityBarFillColors{{
     {0, 0, 0},
     {255, 31, 0},
@@ -1000,55 +997,6 @@ void ensureWarningImage() {
     }
 }
 
-const std::array<std::string, kDurabilityBarStageCount>& durabilityBarImageIds() {
-    static const std::array<std::string, kDurabilityBarStageCount> ids = [] {
-        std::array<std::string, kDurabilityBarStageCount> result;
-        for (int stage = 0; stage < kDurabilityBarStageCount; ++stage) {
-            result[static_cast<std::size_t>(stage)] = std::string(kDurabilityBarImageIdPrefix) + std::to_string(stage);
-        }
-        return result;
-    }();
-    return ids;
-}
-
-// One 13x2 RGBA bar: black track with the top row filled for `stage` pixels.
-std::array<std::uint8_t, kDurabilityBarMaxPixels * kDurabilityBarRows * 4> buildDurabilityBarRgba(int stage) {
-    std::array<std::uint8_t, kDurabilityBarMaxPixels * kDurabilityBarRows * 4> pixels{};
-    const int filled = std::clamp(stage, 0, kDurabilityBarMaxPixels);
-    const Rgb fill = kDurabilityBarFillColors[static_cast<std::size_t>(filled)];
-    for (int y = 0; y < kDurabilityBarRows; ++y) {
-        for (int x = 0; x < kDurabilityBarMaxPixels; ++x) {
-            const std::size_t offset = static_cast<std::size_t>((y * kDurabilityBarMaxPixels + x) * 4);
-            const bool colored = y == 0 && x < filled;
-            pixels[offset] = colored ? fill.r : 0;
-            pixels[offset + 1] = colored ? fill.g : 0;
-            pixels[offset + 2] = colored ? fill.b : 0;
-            pixels[offset + 3] = 255;
-        }
-    }
-    return pixels;
-}
-
-// Registers all 14 bar states once, so the overlay can draw crisp bars on top of items.
-void ensureDurabilityBarImages() {
-    if (durabilityBarImagesRegistered.load(std::memory_order_acquire)) return;
-    const auto& ids = durabilityBarImageIds();
-    bool allReady = true;
-    for (int stage = 0; stage < kDurabilityBarStageCount; ++stage) {
-        auto& registered = durabilityBarStageRegistered[static_cast<std::size_t>(stage)];
-        if (registered.load(std::memory_order_acquire)) continue;
-        const auto pixels = buildDurabilityBarRgba(stage);
-        if (pl::modmenu::registerImage(ids[static_cast<std::size_t>(stage)],
-                std::span<const unsigned char>(pixels.data(), pixels.size()),
-                kDurabilityBarMaxPixels, kDurabilityBarRows)) {
-            registered.store(true, std::memory_order_release);
-        } else {
-            allReady = false;
-        }
-    }
-    if (allReady) durabilityBarImagesRegistered.store(true, std::memory_order_release);
-}
-
 // Fallback only used if the overlay cannot register images.
 void drawWarningIcon(void* context, float nx, float ny) {
     for (int row = 0; row < 8; ++row) {
@@ -1187,7 +1135,6 @@ ArmorHudModule::~ArmorHudModule() {
 void ArmorHudModule::onInit() {
     ensureMinecraftFont();
     ensureWarningImage();
-    ensureDurabilityBarImages();
     baseActorRenderContextCtor = reinterpret_cast<BaseActorRenderContextCtorFn>(
         mem::resolve(mem::SignatureId::BaseActorRenderContextCtor));
     nbtTreeFind = reinterpret_cast<NbtTreeFindFn>(mem::resolve(mem::SignatureId::NbtTreeFind));
@@ -1751,7 +1698,6 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     int itemDrawCount = 0;
     frame.texts.reserve(24);
     frame.warningsNative = !warningImageRegistered.load(std::memory_order_acquire);
-    frame.barsNative = !durabilityBarImagesRegistered.load(std::memory_order_acquire);
     auto addWarning = [&](float xGui, float yGui) {
         if (frame.warningCount < static_cast<int>(frame.warnings.size())) {
             frame.warnings[static_cast<std::size_t>(frame.warningCount++)] = {xGui, yGui};
@@ -1960,21 +1906,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
         }
     }
 
-    // Fallback durability bars (13x2 black track at item +2,+13; colored 13x1 fill).
-    // The overlay bar images are used when they registered correctly.
-    if (frame.barsNative) {
-        for (int i = 0; i < frame.barCount; ++i) {
-            const BarSpec& bar = frame.bars[static_cast<std::size_t>(i)];
-            const float bx = ox + bar.xGui;
-            const float by = oy + bar.yGui;
-            const int filled = std::clamp(bar.width, 0, kDurabilityBarMaxPixels);
-            fillRectangle(context, {bx, bx + 13.0f, by, by + 2.0f}, {0.0f, 0.0f, 0.0f, 1.0f});
-            if (filled > 0) {
-                fillRectangle(context, {bx, bx + static_cast<float>(filled), by, by + 1.0f},
-                              colorFromRgb(kDurabilityBarFillColors[static_cast<std::size_t>(filled)], 1.0f));
-            }
-        }
-    }
+    // Durability bars are drawn as overlay rectangles in onFrame().
 
     // Warning icons: overlay image when available, otherwise native fallback.
     bool drewNativeWarnings = false;
@@ -1985,7 +1917,7 @@ void ArmorHudModule::renderNative(void* context, void* client) {
             drewNativeWarnings = true;
         }
     }
-    if ((frame.barsNative && frame.barCount > 0) || drewNativeWarnings) flushImages(context);
+    if (drewNativeWarnings) flushImages(context);
 
     {
         std::lock_guard lock(m_frameMutex);
@@ -2000,7 +1932,6 @@ void ArmorHudModule::onFrame() {
     if (!enabled) return;
     ensureMinecraftFont();
     ensureWarningImage();
-    ensureDurabilityBarImages();
 
     if (!armor_durability_status::launcher::isHudScreenOpen()) {
         pl::modmenu::submitDrawCommands(moduleId, std::span<const pl::modmenu::DrawCommand>{});
@@ -2023,23 +1954,38 @@ void ArmorHudModule::onFrame() {
     const bool fontReady = minecraftFontRegistered.load(std::memory_order_acquire);
     std::vector<pl::modmenu::DrawCommand> commands;
     commands.reserve(frame.texts.size() + static_cast<std::size_t>(frame.warningCount) +
-                     static_cast<std::size_t>(frame.barCount));
-    if (!frame.barsNative && frame.barCount > 0) {
-        const float barWidthPx = std::round(static_cast<float>(kDurabilityBarMaxPixels) * scale);
-        const float barHeightPx = std::round(static_cast<float>(kDurabilityBarRows) * scale);
-        const auto& ids = durabilityBarImageIds();
+                     static_cast<std::size_t>(frame.barCount) * 2);
+    if (frame.barCount > 0) {
+        // Flat 13x2 pixel bar built from code rectangles: black track plus a
+        // colored top row for the filled pixels, one GUI pixel per texel.
+        const float barWidthPx = std::max(1.0f, std::round(static_cast<float>(kDurabilityBarMaxPixels) * scale));
+        const float texelPx = std::max(1.0f, std::round(scale));
+        const float barHeightPx = texelPx * static_cast<float>(kDurabilityBarRows);
         for (int i = 0; i < frame.barCount; ++i) {
             const BarSpec& bar = frame.bars[static_cast<std::size_t>(i)];
             const int filled = std::clamp(bar.width, 0, kDurabilityBarMaxPixels);
-            pl::modmenu::DrawCommand command;
-            command.type = pl::modmenu::DrawCommandType::Image;
-            command.imageId = ids[static_cast<std::size_t>(filled)];
-            command.color = 0xFFFFFFFFu;
-            command.x = std::round((frame.originX + bar.xGui) * scale);
-            command.y = std::round((frame.originY + bar.yGui) * scale);
-            command.w = barWidthPx;
-            command.h = barHeightPx;
-            commands.push_back(std::move(command));
+            const float bx = std::round((frame.originX + bar.xGui) * scale);
+            const float by = std::round((frame.originY + bar.yGui) * scale);
+            pl::modmenu::DrawCommand track;
+            track.type = pl::modmenu::DrawCommandType::RectFilled;
+            track.color = 0xFF000000u;
+            track.x = bx;
+            track.y = by;
+            track.w = barWidthPx;
+            track.h = barHeightPx;
+            commands.push_back(std::move(track));
+            if (filled > 0) {
+                const float fillWidthPx = std::min(barWidthPx,
+                    std::max(1.0f, std::round(static_cast<float>(filled) * scale)));
+                pl::modmenu::DrawCommand fill;
+                fill.type = pl::modmenu::DrawCommandType::RectFilled;
+                fill.color = argbOpaque(kDurabilityBarFillColors[static_cast<std::size_t>(filled)]);
+                fill.x = bx;
+                fill.y = by;
+                fill.w = fillWidthPx;
+                fill.h = texelPx;
+                commands.push_back(std::move(fill));
+            }
         }
     }
     for (const auto& spec : frame.texts) {
