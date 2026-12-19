@@ -5,8 +5,9 @@ import sys
 import zipfile
 from pathlib import Path
 
-VALUE_PATTERN = re.compile(r'^\s*inline\s+constexpr\s+std::string_view\s+(Name|Author|Description|Version)\s*=\s*"((?:\\.|[^"\\])*)";\s*$')
-REQUIRED_VALUES = ("Name", "Author", "Description", "Version")
+VALUE_PATTERN = re.compile(r'^\s*inline\s+constexpr\s+std::string_view\s+(Id|Name|Author|Description|Version)\s*=\s*"((?:\\.|[^"\\])*)";\s*$')
+REQUIRED_VALUES = ("Id", "Name", "Author", "Description", "Version")
+FOLDER_NAME_PATTERN = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
 LIBRARY_ENTRY = "libEventsArmorHud.so"
 PACKAGE_PREFIX = "eah"
 
@@ -24,9 +25,11 @@ def parse_version(path: Path) -> dict[str, str]:
 
 
 def build_manifest(values: dict[str, str]) -> dict[str, object]:
+    if not FOLDER_NAME_PATTERN.fullmatch(values["Id"]):
+        raise ValueError(f"Mod id is not a valid folder name: {values['Id']!r}")
     return {
         "type": "preload-native",
-        "name": values["Name"],
+        "name": values["Id"],
         "author": values["Author"],
         "description": values["Description"],
         "version": values["Version"],
