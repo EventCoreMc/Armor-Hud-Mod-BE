@@ -1004,29 +1004,52 @@ void addOffhandVerticalCaps(float ax, float ay, int count, AddRect&& addRect) {
     }
 }
 
-// uku's 8x8 warning icon (warn.png) reproduced as code pixel data.
-// Palette: 0 transparent, 1 #9D0D0D, 2 #E4B9B9, 3 #DD3232, 4 #EABDBD,
-// 5 #D22323, 6 #B90F0F, 7 #8C0B0B, 8 #740A0A.
-constexpr std::uint8_t kWarningPixels[8][8] = {
-    {0, 0, 1, 1, 1, 1, 0, 0},
-    {0, 2, 3, 4, 5, 2, 7, 0},
-    {1, 4, 5, 2, 6, 2, 6, 8},
-    {1, 4, 6, 2, 6, 2, 6, 8},
-    {1, 5, 6, 6, 6, 6, 6, 8},
-    {1, 2, 6, 2, 6, 2, 6, 8},
-    {0, 7, 6, 6, 6, 6, 8, 0},
-    {0, 0, 8, 8, 8, 8, 0, 0},
+// 32x32 warning icon art drawn in code inside the 8x8 GUI-unit box. It is a
+// code copy of assets/warning_art.png: a rounded bright-red (#DD3232) badge
+// with a dark-red (#B90F0F) field and a white/pale-pink exclamation mark.
+// Palette: 0 transparent, 1 #DD3232, 2 #B90F0F, 3 #FFDBDB, 4 #FFE8E8.
+constexpr int kWarningArtSize = 32;
+constexpr float kWarningPixelGui = kWarningSizeGui / static_cast<float>(kWarningArtSize);
+constexpr std::uint8_t kWarningPixels[kWarningArtSize][kWarningArtSize] = {
+    {0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0},
+    {0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0},
+    {0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0},
+    {0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0},
+    {0,0,0,0,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1,1,1,1,0,0,0,0},
+    {0,0,0,0,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1,1,1,1,0,0,0,0},
+    {0,0,0,0,1,1,1,1,2,2,2,2,2,2,3,3,3,3,2,2,2,2,2,2,1,1,1,1,0,0,0,0},
+    {0,0,0,0,1,1,1,1,2,2,2,2,2,2,3,3,3,3,2,2,2,2,2,2,1,1,1,1,0,0,0,0},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,3,3,4,4,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,3,3,4,4,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,3,3,4,4,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,3,3,4,4,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,3,3,4,4,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,3,3,4,4,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,3,3,4,4,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,3,3,4,4,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,3,3,4,4,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,3,3,4,4,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,3,3,4,4,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {1,1,1,1,2,2,2,2,2,2,2,2,2,2,3,3,4,4,2,2,2,2,2,2,2,2,2,2,1,1,1,1},
+    {0,0,0,0,1,1,1,1,2,2,2,2,2,2,3,3,3,3,2,2,2,2,2,2,1,1,1,1,0,0,0,0},
+    {0,0,0,0,1,1,1,1,2,2,2,2,2,2,3,3,3,3,2,2,2,2,2,2,1,1,1,1,0,0,0,0},
+    {0,0,0,0,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1,1,1,1,0,0,0,0},
+    {0,0,0,0,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1,1,1,1,0,0,0,0},
+    {0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0},
+    {0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0},
+    {0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0},
+    {0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0},
 };
-constexpr Rgb kWarningPalette[9] = {
-    {0, 0, 0},
-    {157, 13, 13},
-    {228, 185, 185},
-    {221, 50, 50},
-    {234, 189, 189},
-    {210, 35, 35},
-    {185, 15, 15},
-    {140, 11, 11},
-    {116, 10, 10},
+constexpr std::uint32_t kWarningPalette[5] = {
+    0x00000000u,
+    0xFFDD3232u,
+    0xFFB90F0Fu,
+    0xFFFFDBDBu,
+    0xFFFFE8E8u,
 };
 
 // ---------------------------------------------------------------------------
@@ -1959,7 +1982,7 @@ void ArmorHudModule::onFrame() {
     const float fontSize = kTextSizeGui * scale;
     const bool fontReady = minecraftFontRegistered.load(std::memory_order_acquire);
     std::vector<pl::modmenu::DrawCommand> commands;
-    commands.reserve(frame.texts.size() + static_cast<std::size_t>(frame.warningCount) * 40 +
+    commands.reserve(frame.texts.size() + static_cast<std::size_t>(frame.warningCount) * 192 +
                      static_cast<std::size_t>(frame.barCount) * 2 + static_cast<std::size_t>(frame.cornerCount));
     if (frame.cornerCount > 0) {
         // Offhand Slot corner caps: Java offhand slot pixels drawn as batched
@@ -2028,28 +2051,28 @@ void ArmorHudModule::onFrame() {
         commands.push_back(std::move(command));
     }
     if (frame.warningCount > 0) {
-        // 8x8 warning icon built from code rectangles snapped to whole pixels,
-        // so bobbing moves clean pixel steps with no image filtering or blur.
+        // 32x32 warning icon built from code rectangles in the 8x8 GUI-unit box,
+        // snapped to whole pixels so bobbing moves clean pixel steps with no blur.
         for (int i = 0; i < frame.warningCount; ++i) {
             const WarningSpec& warning = frame.warnings[static_cast<std::size_t>(i)];
             const float wx = frame.originX + warning.xGui;
             const float wy = frame.originY + warning.yGui;
-            for (int row = 0; row < 8; ++row) {
-                const float y0 = std::round((wy + static_cast<float>(row)) * scale);
-                const float y1 = std::round((wy + static_cast<float>(row + 1)) * scale);
+            for (int row = 0; row < kWarningArtSize; ++row) {
+                const float y0 = std::round((wy + static_cast<float>(row) * kWarningPixelGui) * scale);
+                const float y1 = std::round((wy + static_cast<float>(row + 1) * kWarningPixelGui) * scale);
                 if (y1 <= y0) continue;
                 int col = 0;
-                while (col < 8) {
+                while (col < kWarningArtSize) {
                     const std::uint8_t index = kWarningPixels[row][col];
                     if (index == 0) { ++col; continue; }
                     int end = col + 1;
-                    while (end < 8 && kWarningPixels[row][end] == index) ++end;
-                    const float x0 = std::round((wx + static_cast<float>(col)) * scale);
-                    const float x1 = std::round((wx + static_cast<float>(end)) * scale);
+                    while (end < kWarningArtSize && kWarningPixels[row][end] == index) ++end;
+                    const float x0 = std::round((wx + static_cast<float>(col) * kWarningPixelGui) * scale);
+                    const float x1 = std::round((wx + static_cast<float>(end) * kWarningPixelGui) * scale);
                     if (x1 > x0) {
                         pl::modmenu::DrawCommand pixel;
                         pixel.type = pl::modmenu::DrawCommandType::RectFilled;
-                        pixel.color = argbOpaque(kWarningPalette[index]);
+                        pixel.color = kWarningPalette[index];
                         pixel.x = x0;
                         pixel.y = y0;
                         pixel.w = x1 - x0;
