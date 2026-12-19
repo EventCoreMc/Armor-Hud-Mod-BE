@@ -15,6 +15,7 @@ package_end()
 add_requires("preloader")
 add_requires("nlohmann_json v3.11.3")
 add_requires("entt")
+add_requires("fmt")
 
 target("EventsArmorHudSDK")
     set_kind("headeronly")
@@ -33,7 +34,7 @@ target("EventsArmorHud")
     add_files("resources/minecraft.ttf")
     add_files("src/main.cpp", "src/core/**.cpp", "src/sdk/**.cpp", "src/config/*.cpp", "src/launcher/*.cpp", "src/modules/**.cpp")
     add_includedirs("src", "third_party")
-    add_packages("preloader", "nlohmann_json")
+    add_packages("preloader", "nlohmann_json", "fmt")
 
     if is_plat("android") then
         set_runtimes("c++_shared")
