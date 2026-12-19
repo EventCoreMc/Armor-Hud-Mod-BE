@@ -4,7 +4,7 @@ A native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, ta
 
 - One **Armor HUD** module with three option tabs: **Background**, **Position** and **Warning**.
 - Four armor slots in a single widget with vanilla-style item rendering (enchant glint, armor trims, dyed leather and custom armor/items).
-- Vanilla durability bars on armor pieces, plus Bar / Numeric / Percentage durability display.
+- Vanilla durability bars on armor pieces in all 14 states (hidden at full durability, then 13 px down to 1 px, and the 0 px empty black track just before breaking), plus Bar / Numeric / Percentage durability display.
 - Off-hand durability text and low-durability warning; optional main-hand durability text with an outline above the selected hotbar slot.
 - Warning icon with configurable bobbing and configurable durability thresholds.
 - No resource pack and no external texture files. All slot styles and empty armor-slot icons use the game's own built-in UI textures through the old fast native image method. **Offhand Slot** reuses the built-in hotbar slot textures, sliced with UVs and trimmed at the outer corners. The 8x8 warning icon is generated from C++ pixel data and registered once as an overlay image, so it does not slow the HUD down.
@@ -49,6 +49,7 @@ A native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, ta
 ## Bedrock notes
 
 - Slots use the old layout method: 20 x 22 GUI-unit cells, item icons 16 x 16 at inset (2, 3), 20 px horizontal step and 22 px vertical step. Hotbar style draws each cell with Bedrock's built-in hotbar textures and end caps. Offhand Slot draws full hotbar cells with the vanilla start and end caps on the outer ends, so the corners look rounded like the reference HUD. Background opacity is lowered so the slots look more see-through, like the Minecraft hotbar.
+- Durability bars are 13 x 2 GUI units at item offset (2, 13). They use the 14 color/width states from the reference bar strip and are drawn as registered overlay images on top of the item icons, with a native rectangle fallback.
 - The widget is anchored to Bedrock's touch hotbar geometry (9 slots + `...` button, 203 x 22 GUI units) while preserving uku's spacing and offsets relative to the hotbar.
 - X and Y offsets move the widget for every anchor, including the default Hotbar anchor.
 - Main-arm layout assumes right-handed (Bedrock default).

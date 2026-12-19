@@ -71,16 +71,25 @@ private:
         float yGui = 0.0f;
     };
 
+    struct BarSpec {
+        float xGui = 0.0f;
+        float yGui = 0.0f;
+        int width = 0; // filled pixels, 0..13
+    };
+
     struct FrameState {
         bool valid = false;
         bool hasPlayer = false;
         bool warningsNative = false;
+        bool barsNative = false;
         float originX = 0.0f;
         float originY = 0.0f;
         float scale = 0.0f;
         std::vector<TextSpec> texts;
         std::array<WarningSpec, 6> warnings{};
         int warningCount = 0;
+        std::array<BarSpec, 4> bars{};
+        int barCount = 0;
     };
 
     Config snapshotConfig() const;
