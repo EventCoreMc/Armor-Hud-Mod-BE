@@ -56,10 +56,6 @@ constexpr std::array<const char*, 4> kHotbarPiecePaths{
 };
 constexpr const char* kHotbarStartCapPath = "textures/ui/hotbar_start_cap";
 constexpr const char* kHotbarEndCapPath = "textures/ui/hotbar_end_cap";
-// Lower alpha multiplies the slot textures' own transparency so all slot backgrounds
-// (Hotbar and Offhand Slot) are equally see-through, like the vanilla Minecraft hotbar.
-// The Offhand Slot caps scale their pixel alpha by the same factor in code.
-constexpr float kHotbarSlotAlpha = 140.0f / 255.0f;
 constexpr float kHotbarTileWidth = 20.0f;
 constexpr float kHotbarTileHeight = 22.0f;
 constexpr const char* kArmorSlotOverlayPath = "textures/ui/armors_slot_overlay";
@@ -197,12 +193,6 @@ Rgb barColorRgb(int damage, int maxDamage) {
 std::uint32_t argbOpaque(Rgb rgb) {
     return 0xFF000000u | (static_cast<std::uint32_t>(rgb.r) << 16) |
            (static_cast<std::uint32_t>(rgb.g) << 8) | static_cast<std::uint32_t>(rgb.b);
-}
-
-std::uint32_t scaledArgbAlpha(std::uint32_t color, float alpha) {
-    const float scaled = static_cast<float>((color >> 24) & 0xFFu) * alpha;
-    const auto byte = static_cast<std::uint32_t>(std::clamp(std::lround(scaled), 0L, 255L));
-    return (byte << 24) | (color & 0x00FFFFFFu);
 }
 
 // Same as vanilla ItemStack#getBarWidth: round(13 - damage * 13 / maxDamage), clamped 0..13.
@@ -820,7 +810,8 @@ bool getHotbarTile(void* context, int cell, ClientTexture& out) {
 }
 
 // Old fast method: Bedrock's built-in hotbar slot textures (no resource pack).
-// All tiles and caps are drawn first and flushed once with kHotbarSlotAlpha.
+// All tiles and caps are drawn first and flushed once with their own texture alpha,
+// like the vanilla hotbar: opaque frame and a semi-transparent dark-yellow interior.
 // Horizontal: tiles side by side with the start/end caps on the left/right ends.
 // Vertical: each 20x22 tile is dissected; the black top row (0) and bottom row (21)
 // stay only on the first and last slot so interior slots connect into one strip.
@@ -859,7 +850,7 @@ bool drawHotbarTiles(void* context, float ox, float oy, float stripX, float stri
         TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
         if (startCap.clientTexture) drawImage(context, startCap.getClientTexture(), {ax - 1.0f, ay}, {1.0f, bgHeight});
         if (endCap.clientTexture) drawImage(context, endCap.getClientTexture(), {ax + tw, ay}, {1.0f, bgHeight});
-        flushImages(context, kHotbarSlotAlpha);
+        flushImages(context);
         return true;
     }
     for (int i = 0; i < count; ++i) {
@@ -873,7 +864,7 @@ bool drawHotbarTiles(void* context, float ox, float oy, float stripX, float stri
     TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
     if (startCap.clientTexture) drawImage(context, startCap.getClientTexture(), {ax - 1.0f, ay}, {1.0f, kSizeGui});
     if (endCap.clientTexture) drawImage(context, endCap.getClientTexture(), {ax + kStepGui * static_cast<float>(count), ay}, {1.0f, kSizeGui});
-    flushImages(context, kHotbarSlotAlpha);
+    flushImages(context);
     return true;
 }
 
@@ -918,7 +909,7 @@ bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, f
             drewAny = true;
         }
         if (!drewAny) return false;
-        flushImages(context, kHotbarSlotAlpha);
+        flushImages(context);
         addOffhandHorizontalCaps(x0, y0, count, addRect);
         return true;
     }
@@ -955,7 +946,7 @@ bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, f
         if (startCap.clientTexture) drawImage(context, startCap.getClientTexture(), {ax - 1.0f, ay + 3.0f}, {1.0f, midHeight});
         if (endCap.clientTexture) drawImage(context, endCap.getClientTexture(), {ax + tw, ay + 3.0f}, {1.0f, midHeight});
     }
-    flushImages(context, kHotbarSlotAlpha);
+    flushImages(context);
     addOffhandVerticalCaps(x0, y0, count, addRect);
     return true;
 }
@@ -997,8 +988,7 @@ void addOffhandCapRow(int row, int firstCol, int columns, float startX, float y,
         if ((color >> 24) == 0) { ++col; continue; }
         int end = col + 1;
         while (end < columns && kOffhandSlotPixels[row][firstCol + end] == color) ++end;
-        addRect(startX + static_cast<float>(col), y, static_cast<float>(end - col), 1.0f,
-                scaledArgbAlpha(color, kHotbarSlotAlpha));
+        addRect(startX + static_cast<float>(col), y, static_cast<float>(end - col), 1.0f, color);
         col = end;
     }
 }
@@ -1031,8 +1021,7 @@ void addOffhandVerticalCaps(float ax, float ay, int count, AddRect&& addRect) {
                 if ((color >> 24) == 0) { ++j; continue; }
                 int end = j + 1;
                 while (end < 22 && kOffhandSlotPixels[21 - end][sourceCol] == color) ++end;
-                addRect(leftX + static_cast<float>(j), y, static_cast<float>(end - j), 1.0f,
-                        scaledArgbAlpha(color, kHotbarSlotAlpha));
+                addRect(leftX + static_cast<float>(j), y, static_cast<float>(end - j), 1.0f, color);
                 j = end;
             }
         }
