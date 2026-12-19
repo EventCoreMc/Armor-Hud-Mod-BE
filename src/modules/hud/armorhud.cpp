@@ -38,9 +38,9 @@ namespace {
 // ---------------------------------------------------------------------------
 // Layout constants (GUI units, same values as uku's Armor Hud)
 // ---------------------------------------------------------------------------
-constexpr float kStepGui = 20.0f;            // old slot cell width (horizontal step)
-constexpr float kSizeGui = 22.0f;            // old slot cell height (and offhand box)
-constexpr float kVerticalStepGui = 22.0f;    // old slot cell height (vertical step)
+constexpr float kStepGui = 20.0f;            // slot pitch along a horizontal strip
+constexpr float kSizeGui = 22.0f;            // slot cross size (horizontal height, offhand box)
+constexpr float kVerticalStepGui = 20.0f;    // slot pitch along a vertical strip (dissected tile body)
 constexpr float kOffhandOffsetGui = 29.0f;
 constexpr float kAttackIndicatorOffsetGui = 23.0f;
 constexpr float kWarningSizeGui = 8.0f;
@@ -56,12 +56,10 @@ constexpr std::array<const char*, 4> kHotbarPiecePaths{
 };
 constexpr const char* kHotbarStartCapPath = "textures/ui/hotbar_start_cap";
 constexpr const char* kHotbarEndCapPath = "textures/ui/hotbar_end_cap";
-// Lower alpha multiplies the hotbar texture's own transparency so the Hotbar style
-// slots are more see-through, like the vanilla Minecraft hotbar. The Offhand Slot
-// style keeps the Java offhand slot's own alpha so its bevel and corners match Java.
+// Lower alpha multiplies the slot textures' own transparency so all slot backgrounds
+// (Hotbar and Offhand Slot) are equally see-through, like the vanilla Minecraft hotbar.
+// The Offhand Slot caps scale their pixel alpha by the same factor in code.
 constexpr float kHotbarSlotAlpha = 140.0f / 255.0f;
-constexpr float kOffhandSlotAlpha = 1.0f;
-constexpr float kHotbarCapAlpha = 0.55f;
 constexpr float kHotbarTileWidth = 20.0f;
 constexpr float kHotbarTileHeight = 22.0f;
 constexpr const char* kArmorSlotOverlayPath = "textures/ui/armors_slot_overlay";
@@ -199,6 +197,12 @@ Rgb barColorRgb(int damage, int maxDamage) {
 std::uint32_t argbOpaque(Rgb rgb) {
     return 0xFF000000u | (static_cast<std::uint32_t>(rgb.r) << 16) |
            (static_cast<std::uint32_t>(rgb.g) << 8) | static_cast<std::uint32_t>(rgb.b);
+}
+
+std::uint32_t scaledArgbAlpha(std::uint32_t color, float alpha) {
+    const float scaled = static_cast<float>((color >> 24) & 0xFFu) * alpha;
+    const auto byte = static_cast<std::uint32_t>(std::clamp(std::lround(scaled), 0L, 255L));
+    return (byte << 24) | (color & 0x00FFFFFFu);
 }
 
 // Same as vanilla ItemStack#getBarWidth: round(13 - damage * 13 / maxDamage), clamped 0..13.
@@ -795,49 +799,8 @@ void drawPanel(void* context, float nx, float ny, float widthGui, float heightGu
     }
 }
 
-// Places the vanilla hotbar start and end caps on the outer ends of a horizontal strip.
-bool drawHotbarCaps(void* context, float ax, float ay, int count) {
-    if (count <= 0) return false;
-    TexturePtr startCap = getTexture(context, ResourceLocation(kHotbarStartCapPath));
-    TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
-    if (!startCap.clientTexture && !endCap.clientTexture) return false;
-    const float firstX = ax - 1.0f;
-    const float lastX = ax + kStepGui * static_cast<float>(count);
-    bool drewCap = false;
-    if (startCap.clientTexture) {
-        drawImage(context, startCap.getClientTexture(), {firstX, ay}, {1.0f, kSizeGui});
-        drewCap = true;
-    }
-    if (endCap.clientTexture) {
-        drawImage(context, endCap.getClientTexture(), {lastX, ay}, {1.0f, kSizeGui});
-        drewCap = true;
-    }
-    if (drewCap) flushImages(context, kHotbarCapAlpha);
-    return drewCap;
-}
-
-// Old fast method: Bedrock's built-in hotbar slot textures (no resource pack).
-bool drawHotbarTiles(void* context, float ox, float oy, float stripX, float stripY, int count, bool vertical) {
-    if (count <= 0) return false;
-    bool drewAny = false;
-    for (int i = 0; i < count; ++i) {
-        const float cellX = stripX + (vertical ? 0.0f : kStepGui * static_cast<float>(i));
-        const float cellY = stripY + (vertical ? kVerticalStepGui * static_cast<float>(i) : 0.0f);
-        const int pathIndex = std::clamp(i, 0, 3);
-        TexturePtr tex = getTexture(context, ResourceLocation(kHotbarPiecePaths[static_cast<std::size_t>(pathIndex)]));
-        if (!tex.clientTexture) tex = getTexture(context, ResourceLocation(kHotbarTexturePath));
-        if (!tex.clientTexture) continue;
-        drawImage(context, tex.getClientTexture(), {ox + cellX, oy + cellY}, {kStepGui, kSizeGui});
-        flushImages(context, kHotbarSlotAlpha);
-        drewAny = true;
-    }
-    if (!drewAny) return false;
-    if (!vertical) drawHotbarCaps(context, ox + stripX, oy + stripY, count);
-    return true;
-}
-
 // Draws one UV-cropped part of a hotbar slot tile. Source values are in tile pixels
-// (20x22), destination values are GUI units.
+// (20x22), destination values are GUI units (absolute, origin already added).
 void drawHotbarSlice(void* context, const ClientTexture& texture,
                      float dstX, float dstY, float dstW, float dstH,
                      float srcX, float srcY, float srcW, float srcH) {
@@ -853,6 +816,64 @@ bool getHotbarTile(void* context, int cell, ClientTexture& out) {
     if (!tex.clientTexture) tex = getTexture(context, ResourceLocation(kHotbarTexturePath));
     if (!tex.clientTexture) return false;
     out = tex.getClientTexture();
+    return true;
+}
+
+// Old fast method: Bedrock's built-in hotbar slot textures (no resource pack).
+// All tiles and caps are drawn first and flushed once with kHotbarSlotAlpha.
+// Horizontal: tiles side by side with the start/end caps on the left/right ends.
+// Vertical: each 20x22 tile is dissected; the black top row (0) and bottom row (21)
+// stay only on the first and last slot so interior slots connect into one strip.
+// The start/end caps are stretched along the left/right sides to frame the strip.
+bool drawHotbarTiles(void* context, float ox, float oy, float stripX, float stripY, int count, bool vertical) {
+    if (count <= 0) return false;
+    const float ax = ox + stripX;
+    const float ay = oy + stripY;
+    const float tw = kHotbarTileWidth;
+    const float th = kHotbarTileHeight;
+    bool drewAny = false;
+    if (vertical) {
+        for (int cell = 0; cell < count; ++cell) {
+            ClientTexture tile{};
+            if (!getHotbarTile(context, cell, tile)) continue;
+            float srcY = 1.0f;
+            float dstY = ay + 1.0f + kVerticalStepGui * static_cast<float>(cell);
+            float h = th - 2.0f; // rows 1..20: no black caps between slots
+            if (count == 1) {
+                srcY = 0.0f;
+                dstY = ay;
+                h = th;
+            } else if (cell == 0) {
+                srcY = 0.0f;
+                dstY = ay;
+                h = th - 1.0f; // keeps the top cap row 0
+            } else if (cell == count - 1) {
+                h = th - 1.0f; // keeps the bottom cap row 21
+            }
+            drawHotbarSlice(context, tile, ax, dstY, tw, h, 0.0f, srcY, tw, h);
+            drewAny = true;
+        }
+        if (!drewAny) return false;
+        const float bgHeight = kVerticalStepGui * static_cast<float>(count) + 2.0f;
+        TexturePtr startCap = getTexture(context, ResourceLocation(kHotbarStartCapPath));
+        TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
+        if (startCap.clientTexture) drawImage(context, startCap.getClientTexture(), {ax - 1.0f, ay}, {1.0f, bgHeight});
+        if (endCap.clientTexture) drawImage(context, endCap.getClientTexture(), {ax + tw, ay}, {1.0f, bgHeight});
+        flushImages(context, kHotbarSlotAlpha);
+        return true;
+    }
+    for (int i = 0; i < count; ++i) {
+        ClientTexture tile{};
+        if (!getHotbarTile(context, i, tile)) continue;
+        drawHotbarSlice(context, tile, ax + kStepGui * static_cast<float>(i), ay, tw, th, 0.0f, 0.0f, tw, th);
+        drewAny = true;
+    }
+    if (!drewAny) return false;
+    TexturePtr startCap = getTexture(context, ResourceLocation(kHotbarStartCapPath));
+    TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
+    if (startCap.clientTexture) drawImage(context, startCap.getClientTexture(), {ax - 1.0f, ay}, {1.0f, kSizeGui});
+    if (endCap.clientTexture) drawImage(context, endCap.getClientTexture(), {ax + kStepGui * static_cast<float>(count), ay}, {1.0f, kSizeGui});
+    flushImages(context, kHotbarSlotAlpha);
     return true;
 }
 
@@ -897,35 +918,44 @@ bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, f
             drewAny = true;
         }
         if (!drewAny) return false;
-        flushImages(context, kOffhandSlotAlpha);
+        flushImages(context, kHotbarSlotAlpha);
         addOffhandHorizontalCaps(x0, y0, count, addRect);
         return true;
     }
 
+    // Vertical strip: 22 GUI units wide (tiles + 1 px black cap columns on both
+    // sides) and 20*count + 2 high. Tiles are dissected into 20-row cells; the
+    // top/bottom black rows are replaced by the rotated Java offhand caps.
     bool drewAny = false;
     for (int cell = 0; cell < count; ++cell) {
         ClientTexture tile{};
         if (!getHotbarTile(context, cell, tile)) continue;
-        const float cellY = ay + kVerticalStepGui * static_cast<float>(cell);
-        float srcY = 0.0f;
-        float dstY = cellY;
-        float h = th;
+        float srcY = 1.0f;
+        float dstY = ay + 1.0f + kVerticalStepGui * static_cast<float>(cell);
+        float h = th - 2.0f; // rows 1..20
         if (count == 1) {
             srcY = 3.0f;
-            dstY = cellY + 3.0f;
-            h = th - 6.0f;
+            dstY = ay + 3.0f;
+            h = th - 4.0f; // rows 3..20
         } else if (cell == 0) {
             srcY = 3.0f;
-            dstY = cellY + 3.0f;
-            h = th - 3.0f;
+            dstY = ay + 3.0f;
+            h = th - 4.0f; // rows 3..20
         } else if (cell == count - 1) {
-            h = th - 3.0f;
+            h = th - 4.0f; // rows 1..18
         }
         drawHotbarSlice(context, tile, ax, dstY, tw, h, 0.0f, srcY, tw, h);
         drewAny = true;
     }
     if (!drewAny) return false;
-    flushImages(context, kOffhandSlotAlpha);
+    const float midHeight = kVerticalStepGui * static_cast<float>(count) - 4.0f;
+    if (midHeight > 0.0f) {
+        TexturePtr startCap = getTexture(context, ResourceLocation(kHotbarStartCapPath));
+        TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
+        if (startCap.clientTexture) drawImage(context, startCap.getClientTexture(), {ax - 1.0f, ay + 3.0f}, {1.0f, midHeight});
+        if (endCap.clientTexture) drawImage(context, endCap.getClientTexture(), {ax + tw, ay + 3.0f}, {1.0f, midHeight});
+    }
+    flushImages(context, kHotbarSlotAlpha);
     addOffhandVerticalCaps(x0, y0, count, addRect);
     return true;
 }
@@ -967,7 +997,8 @@ void addOffhandCapRow(int row, int firstCol, int columns, float startX, float y,
         if ((color >> 24) == 0) { ++col; continue; }
         int end = col + 1;
         while (end < columns && kOffhandSlotPixels[row][firstCol + end] == color) ++end;
-        addRect(startX + static_cast<float>(col), y, static_cast<float>(end - col), 1.0f, color);
+        addRect(startX + static_cast<float>(col), y, static_cast<float>(end - col), 1.0f,
+                scaledArgbAlpha(color, kHotbarSlotAlpha));
         col = end;
     }
 }
@@ -982,22 +1013,26 @@ void addOffhandHorizontalCaps(float ax, float ay, int count, AddRect&& addRect) 
     }
 }
 
-// Rotated 90 degrees for vertical strips and cropped to the 20 px tile width.
+// Vertical strips: the Java offhand caps are rotated 90 degrees into full-width
+// 22 px by 3 px bands on the top and bottom ends, so the four corners round off
+// exactly like the horizontal Offhand Slot background.
 template <typename AddRect>
 void addOffhandVerticalCaps(float ax, float ay, int count, AddRect&& addRect) {
-    const float bottomY = ay + kVerticalStepGui * static_cast<float>(count) - 3.0f;
-    for (int col = 0; col < 3; ++col) {
+    const float leftX = ax - 1.0f;
+    const float topY = ay;
+    const float bottomY = ay + kVerticalStepGui * static_cast<float>(count) - 1.0f;
+    for (int capRow = 0; capRow < 3; ++capRow) {
         for (int side = 0; side < 2; ++side) {
-            const float startY = (side == 0 ? ay : bottomY) + static_cast<float>(col);
-            const int firstCol = side == 0 ? 0 : 19;
+            const float y = (side == 0 ? topY : bottomY) + static_cast<float>(capRow);
+            const int sourceCol = side == 0 ? capRow : 19 + capRow;
             int j = 0;
-            while (j < 20) {
-                const int sourceRow = 20 - j;
-                const std::uint32_t color = kOffhandSlotPixels[sourceRow][firstCol + col];
+            while (j < 22) {
+                const std::uint32_t color = kOffhandSlotPixels[21 - j][sourceCol];
                 if ((color >> 24) == 0) { ++j; continue; }
                 int end = j + 1;
-                while (end < 20 && kOffhandSlotPixels[20 - end][firstCol + col] == color) ++end;
-                addRect(ax + static_cast<float>(j), startY, static_cast<float>(end - j), 1.0f, color);
+                while (end < 22 && kOffhandSlotPixels[21 - end][sourceCol] == color) ++end;
+                addRect(leftX + static_cast<float>(j), y, static_cast<float>(end - j), 1.0f,
+                        scaledArgbAlpha(color, kHotbarSlotAlpha));
                 j = end;
             }
         }
@@ -1659,9 +1694,10 @@ void ArmorHudModule::renderNative(void* context, void* client) {
     float widgetHeight = 0.0f;
 
     if (widgetVisible) {
-        // Old slot-cell footprint: 20x22 cells, 20 px horizontal step, 22 px vertical step.
+        // Horizontal footprint: 20x22 cells, 20 px step. Vertical footprint: 20 px
+        // tile width with 20 px step, and the background is 20*count + 2 high.
         widgetWidth = vertical ? kStepGui : kStepGui * static_cast<float>(entryCount);
-        widgetHeight = vertical ? kVerticalStepGui * static_cast<float>(entryCount) : kSizeGui;
+        widgetHeight = vertical ? kVerticalStepGui * static_cast<float>(entryCount) + 2.0f : kSizeGui;
 
         float sideMultiplier = 1.0f;
         float sideOffsetMultiplier = 0.0f;
