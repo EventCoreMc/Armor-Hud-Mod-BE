@@ -62,8 +62,6 @@ constexpr float kHotbarSlotAlpha = 140.0f / 255.0f;
 constexpr float kHotbarCapAlpha = 0.55f;
 constexpr float kHotbarTileWidth = 20.0f;
 constexpr float kHotbarTileHeight = 22.0f;
-// The Offhand Slot style trims the outer rows of the hotbar tiles with UV slices.
-constexpr int kHotbarCornerRadius = 5;
 constexpr const char* kArmorSlotOverlayPath = "textures/ui/armors_slot_overlay";
 constexpr std::size_t kArmorSlotOverlayFrames = 4;
 constexpr int kDurabilityBarMaxPixels = 13;
@@ -856,86 +854,140 @@ bool getHotbarTile(void* context, int cell, ClientTexture& out) {
     return true;
 }
 
-// Offhand Slot style: full hotbar cells with the vanilla start and end caps on the
-// outer ends, like the offhand slot corners in uku's HUD. Vertical strips trim the
-// top and bottom corners instead.
+void drawOffhandHorizontalCaps(void* context, float ax, float ay, int count);
+void drawOffhandVerticalCaps(void* context, float ax, float ay, int count);
+
+// Offhand Slot style: hotbar cells in the middle with rounded 3 px corners from
+// Minecraft Java's 22x22 offhand slot sprite on the outer ends.
 bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, float y0, int count, bool vertical) {
     if (count <= 0) return false;
-    constexpr int radius = kHotbarCornerRadius;
-    constexpr int trimRows = radius - 1;
     const float tw = kHotbarTileWidth;
     const float th = kHotbarTileHeight;
     const float ax = ox + x0;
     const float ay = oy + y0;
-    const float bodyY = static_cast<float>(trimRows);
-    const float bodyH = th - 2.0f * static_cast<float>(trimRows);
 
     if (!vertical) {
         bool drewAny = false;
         for (int cell = 0; cell < count; ++cell) {
             ClientTexture tile{};
             if (!getHotbarTile(context, cell, tile)) continue;
-            drawHotbarSlice(context, tile, ax + kStepGui * static_cast<float>(cell), ay, tw, th,
-                            0.0f, 0.0f, tw, th);
+            const float cellX = ax + kStepGui * static_cast<float>(cell);
+            float srcX = 0.0f;
+            float dstX = cellX;
+            float w = tw;
+            if (count == 1) {
+                srcX = 2.0f;
+                dstX = cellX + 2.0f;
+                w = tw - 4.0f;
+            } else if (cell == 0) {
+                srcX = 2.0f;
+                dstX = cellX + 2.0f;
+                w = tw - 2.0f;
+            } else if (cell == count - 1) {
+                w = tw - 2.0f;
+            }
+            drawHotbarSlice(context, tile, dstX, ay, w, th, srcX, 0.0f, w, th);
             flushImages(context, kHotbarSlotAlpha);
             drewAny = true;
         }
         if (!drewAny) return false;
-        drawHotbarCaps(context, ax, ay, count);
+        drawOffhandHorizontalCaps(context, ax, ay, count);
         return true;
     }
 
-    if (count == 1) {
+    bool drewAny = false;
+    for (int cell = 0; cell < count; ++cell) {
         ClientTexture tile{};
-        if (!getHotbarTile(context, 0, tile)) return false;
-        for (int y = 0; y < trimRows; ++y) {
-            const float inset = static_cast<float>(trimRows - y);
-            const float sy = static_cast<float>(y);
-            const float syB = th - 1.0f - sy;
-            drawHotbarSlice(context, tile, ax + inset, ay + sy, tw - 2.0f * inset, 1.0f,
-                            inset, sy, tw - 2.0f * inset, 1.0f);
-            drawHotbarSlice(context, tile, ax + inset, ay + syB, tw - 2.0f * inset, 1.0f,
-                            inset, syB, tw - 2.0f * inset, 1.0f);
+        if (!getHotbarTile(context, cell, tile)) continue;
+        const float cellY = ay + kVerticalStepGui * static_cast<float>(cell);
+        float srcY = 0.0f;
+        float dstY = cellY;
+        float h = th;
+        if (count == 1) {
+            srcY = 3.0f;
+            dstY = cellY + 3.0f;
+            h = th - 6.0f;
+        } else if (cell == 0) {
+            srcY = 3.0f;
+            dstY = cellY + 3.0f;
+            h = th - 3.0f;
+        } else if (cell == count - 1) {
+            h = th - 3.0f;
         }
-        drawHotbarSlice(context, tile, ax, ay + bodyY, tw, bodyH, 0.0f, bodyY, tw, bodyH);
+        drawHotbarSlice(context, tile, ax, dstY, tw, h, 0.0f, srcY, tw, h);
         flushImages(context, kHotbarSlotAlpha);
-        return true;
+        drewAny = true;
     }
-
-    // Top cell: round the two top corners; lower rows stay full.
-    ClientTexture top{};
-    if (!getHotbarTile(context, 0, top)) return false;
-    for (int y = 0; y < trimRows; ++y) {
-        const float inset = static_cast<float>(trimRows - y);
-        const float sy = static_cast<float>(y);
-        drawHotbarSlice(context, top, ax + inset, ay + sy, tw - 2.0f * inset, 1.0f,
-                        inset, sy, tw - 2.0f * inset, 1.0f);
-    }
-    drawHotbarSlice(context, top, ax, ay + bodyY, tw, th - bodyY, 0.0f, bodyY, tw, th - bodyY);
-    flushImages(context, kHotbarSlotAlpha);
-
-    for (int cell = 1; cell < count - 1; ++cell) {
-        ClientTexture mid{};
-        if (!getHotbarTile(context, cell, mid)) continue;
-        drawHotbarSlice(context, mid, ax, ay + kVerticalStepGui * static_cast<float>(cell), tw, th,
-                        0.0f, 0.0f, tw, th);
-        flushImages(context, kHotbarSlotAlpha);
-    }
-
-    // Bottom cell: round the two bottom corners; upper rows stay full.
-    ClientTexture bottom{};
-    if (!getHotbarTile(context, count - 1, bottom)) return false;
-    const float ly = ay + kVerticalStepGui * static_cast<float>(count - 1);
-    drawHotbarSlice(context, bottom, ax, ly, tw, th - static_cast<float>(trimRows),
-                    0.0f, 0.0f, tw, th - static_cast<float>(trimRows));
-    for (int y = 0; y < trimRows; ++y) {
-        const float inset = static_cast<float>(trimRows - y);
-        const float syB = th - 1.0f - static_cast<float>(y);
-        drawHotbarSlice(context, bottom, ax + inset, ly + syB, tw - 2.0f * inset, 1.0f,
-                        inset, syB, tw - 2.0f * inset, 1.0f);
-    }
-    flushImages(context, kHotbarSlotAlpha);
+    if (!drewAny) return false;
+    drawOffhandVerticalCaps(context, ax, ay, count);
     return true;
+}
+
+// Minecraft Java's 22x22 offhand slot sprite (hotbar_offhand_left), packed as
+// 0xAARRGGBB. The Offhand Slot style draws its rounded corner caps from this
+// pixel data in code, so the corners match the Java offhand slot.
+constexpr std::uint32_t kOffhandSlotPixels[22][22] = {
+    {0x00000000, 0x0D000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF010101, 0xFF020202, 0xFF020202, 0xFF030303, 0xFF040404, 0xFF050505, 0xF1060606, 0x0B000000, 0x00000000},
+    {0x0B000000, 0xF4090909, 0xFFC5C5C5, 0xFFA5A5A5, 0xFFA5A5A5, 0xFF909090, 0xFF919191, 0xFFA7A7A7, 0xFF919191, 0xFF939393, 0xFF939393, 0xFF939393, 0xFF929292, 0xFF929292, 0xFF929292, 0xFF929292, 0xFF919191, 0xFF919191, 0xFF919191, 0xFF8B8B8B, 0xF3040404, 0x0D000000},
+    {0xF2070707, 0xFFA1A1A1, 0xFF616161, 0xFF5F5F5F, 0xFF5F5F5F, 0xFF676767, 0xFF5D5D5D, 0xFF5E5E5E, 0xFF626262, 0xFF5A5A5A, 0xFF5C5C5C, 0xFF5A5A5A, 0xFE5C5C5C, 0xFE595959, 0xFD5C5C5C, 0xFD656565, 0xFD606060, 0xFC585858, 0xFC5B5B5B, 0xFF6F6F6F, 0xFF595959, 0xFF000000},
+    {0xFF060606, 0xFFA8A8A8, 0xFC636363, 0xBC070707, 0xBB070707, 0xBB060606, 0xBB050505, 0xBA050505, 0xBA050505, 0xBA040404, 0xBA040404, 0xBA0A0A04, 0xBA040404, 0xBA080904, 0xBA040404, 0xBA040404, 0xBA040404, 0xBA050504, 0xBC0A0A09, 0xFF727272, 0xFF5C5C5C, 0xFF000000},
+    {0xFF040404, 0xFF929292, 0xFC5E5E5E, 0xBA040404, 0xBA1A1C04, 0xBA262404, 0xBA262404, 0xBA191A04, 0xBA262405, 0xBA272406, 0xBA2D290A, 0xBA272405, 0xBA262405, 0xBA262305, 0xBA161804, 0xBA272505, 0xBA272505, 0xBA272505, 0xBC2A280A, 0xFF7C7C7C, 0xFF535353, 0xFF000000},
+    {0xFF040404, 0xFFA8A8A8, 0xFD5B5B5B, 0xBA040404, 0xBA262404, 0xBA272505, 0xBA272505, 0xBA262404, 0xBA252404, 0xBA272505, 0xBA272505, 0xBA262404, 0xBA252404, 0xBA252404, 0xBA292506, 0xBA272505, 0xBA272505, 0xBA272505, 0xBB292609, 0xFF7D7D7D, 0xFF5A5A5A, 0xFF000000},
+    {0xFF020202, 0xFF939393, 0xFD656565, 0xBA040404, 0xBA272505, 0xBA2B2707, 0xBA262404, 0xBA191A04, 0xBA262404, 0xBA252404, 0xBA252404, 0xBA272505, 0xBA2A2607, 0xBA2B2707, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA2B2808, 0xBB292708, 0xFF7D7D7D, 0xFF585858, 0xFF000000},
+    {0xFF020202, 0xFF929292, 0xFD5C5C5C, 0xBA040404, 0xBA2B2707, 0xBA2D2A09, 0xBA262404, 0xBA1B1D04, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA262405, 0xBA202205, 0xBA2D290A, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA2D2A09, 0xBB282607, 0xFF7D7D7D, 0xFF5B5B5B, 0xFF000000},
+    {0xFF010101, 0xFF929292, 0xFE5C5C5C, 0xBA040404, 0xBA272505, 0xBA2A2607, 0xBA272505, 0xBA2D290A, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA262404, 0xBA1E2106, 0xFF7D7D7D, 0xFF5C5C5C, 0xFF000000},
+    {0xFF000000, 0xFF929292, 0xFE5C5C5C, 0xBA040404, 0xBA272505, 0xBA272505, 0xBA272405, 0xBA272505, 0xBA262404, 0xBA1D2004, 0xBA262404, 0xBA1B1D04, 0xBA272505, 0xBA262405, 0xBA272505, 0xBA292506, 0xBA262404, 0xBA161804, 0xBA272505, 0xFF7D7D7D, 0xFF5F5F5F, 0xFF000000},
+    {0xFF000000, 0xFF939393, 0xFF5F5F5F, 0xBA040404, 0xBA272505, 0xBA292506, 0xBA1B1D04, 0xBA272505, 0xBA272505, 0xBA272406, 0xBA202205, 0xBA272505, 0xBA2D290A, 0xBA222205, 0xBA262404, 0xBA272505, 0xBA252404, 0xBA2D290A, 0xBA272505, 0xFF7E7E7E, 0xFF616161, 0xFF000000},
+    {0xFF000000, 0xFF939393, 0xFF5D5D5D, 0xBA040404, 0xBA1D2004, 0xBA272406, 0xBA262404, 0xBA292506, 0xBA2B2707, 0xBA252404, 0xBA252404, 0xBA262404, 0xBA272505, 0xBA272505, 0xBA1B1D04, 0xBA272505, 0xBA272405, 0xBA252404, 0xBA272505, 0xFF898989, 0xFF5D5D5D, 0xFF000000},
+    {0xFF000000, 0xFF939393, 0xFF5D5D5D, 0xBA040404, 0xBA292406, 0xBA272405, 0xBA272505, 0xBA272505, 0xBA1B1D04, 0xBA272505, 0xBA2D2A09, 0xBA252404, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA2B2707, 0xBA262305, 0xBA272505, 0xBA2D2A09, 0xFF737373, 0xFF5C5C5C, 0xFF000000},
+    {0xFF000000, 0xFF919191, 0xFF666666, 0xBA060605, 0xBA262405, 0xBA272505, 0xBA1B1D04, 0xBA292406, 0xBA262405, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA292506, 0xBA262405, 0xBA272505, 0xBA272405, 0xBA191A04, 0xBA262404, 0xBA272405, 0xFE7D7D7D, 0xFF5A5A5A, 0xFF000000},
+    {0xFF000000, 0xFF919191, 0xFF676767, 0xBA070705, 0xBA262404, 0xBA272505, 0xBA262404, 0xBA292506, 0xBA292506, 0xBA272505, 0xBA272505, 0xBA272405, 0xBA272405, 0xBA1B1D04, 0xBA262405, 0xBA262405, 0xBA2B2707, 0xBA191A04, 0xBA262404, 0xFE7D7D7C, 0xFF5D5D5D, 0xFF010101},
+    {0xFF000000, 0xFF909090, 0xFF5E5E5E, 0xBB050505, 0xBA2D2A09, 0xBA272505, 0xBA1D2004, 0xBA262405, 0xBA1B1D04, 0xBA262404, 0xBA252404, 0xBA262404, 0xBA272505, 0xBA202205, 0xBA292506, 0xBA252404, 0xBA1B1D04, 0xBA202204, 0xBA262405, 0xFD797978, 0xFF5B5B5B, 0xFF010101},
+    {0xFF000000, 0xFF909090, 0xFF5E5E5E, 0xBB060606, 0xBA262405, 0xBA2D2A09, 0xBA262505, 0xBA292506, 0xBA262405, 0xBA252404, 0xBA262404, 0xBA272505, 0xBA292506, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272405, 0xFD7C7C7C, 0xFF676767, 0xFF020202},
+    {0xFF000000, 0xFF8E8E8E, 0xFF5E5E5E, 0xBB070707, 0xBA262404, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA2F2B0D, 0xBA262405, 0xBA272405, 0xBA272505, 0xBA272505, 0xBA272405, 0xFD7C7C7B, 0xFF5D5D5D, 0xFF020202},
+    {0xFF000000, 0xFF8E8E8E, 0xFF5E5E5E, 0xBC070707, 0xBA252304, 0xBA272505, 0xBA191A04, 0xBA242304, 0xBA262404, 0xBA1B1D04, 0xBA262404, 0xBA272405, 0xBA272505, 0xBA282607, 0xBB181A06, 0xBB282609, 0xBB292708, 0xBC2B290A, 0xBC2B290A, 0xFC7D7D7D, 0xFF5E5E5E, 0xFF020202},
+    {0xFF000000, 0xFF8D8D8D, 0xFF707070, 0xFC7A7A7A, 0xFD7C7C7B, 0xFD7C7C7C, 0xFD7C7C7C, 0xFE7D7D7C, 0xFE7D7D7D, 0xFF7E7E7E, 0xFF7E7E7E, 0xFF7E7E7E, 0xFF888888, 0xFF838383, 0xFF7D7D7D, 0xFF7D7D7D, 0xFF707070, 0xFF868686, 0xFF7F7F7F, 0xFF7C7C7C, 0xFF5A5A5A, 0xF1030303},
+    {0x0C000000, 0xF4060606, 0xFF636363, 0xFF5E5E5E, 0xFF5D5D5D, 0xFF606060, 0xFF5D5D5D, 0xFF5D5D5D, 0xFF626262, 0xFF626262, 0xFF5D5D5D, 0xFF5A5A5A, 0xFF5C5C5C, 0xFF656565, 0xFF5B5B5B, 0xFF5B5B5B, 0xFF636363, 0xFF5A5A5A, 0xFF595959, 0xFF595959, 0xF3030303, 0x0A000000},
+    {0x00000000, 0x0A000000, 0xF2030303, 0xFF020202, 0xFF020202, 0xFF010101, 0xFF010101, 0xFF010101, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0x0C000000, 0x00000000},
+};
+
+void drawOffhandPixel(void* context, float x, float y, float w, float h, std::uint32_t argb) {
+    const std::uint32_t alpha = (argb >> 24) & 0xFFu;
+    if (alpha == 0) return;
+    const Color color{
+        static_cast<float>((argb >> 16) & 0xFFu) / 255.0f,
+        static_cast<float>((argb >> 8) & 0xFFu) / 255.0f,
+        static_cast<float>(argb & 0xFFu) / 255.0f,
+        (static_cast<float>(alpha) / 255.0f) * kHotbarSlotAlpha,
+    };
+    fillRectangle(context, {x, x + w, y, y + h}, color);
+}
+
+void drawOffhandHorizontalCaps(void* context, float ax, float ay, int count) {
+    const float leftX = ax - 1.0f;
+    const float rightX = ax + kStepGui * static_cast<float>(count) - 2.0f;
+    for (int row = 0; row < 22; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            drawOffhandPixel(context, leftX + static_cast<float>(col), ay + static_cast<float>(row),
+                             1.0f, 1.0f, kOffhandSlotPixels[row][col]);
+            drawOffhandPixel(context, rightX + static_cast<float>(col), ay + static_cast<float>(row),
+                             1.0f, 1.0f, kOffhandSlotPixels[row][19 + col]);
+        }
+    }
+}
+
+// Rotated 90 degrees for vertical strips and cropped to the 20 px tile width.
+void drawOffhandVerticalCaps(void* context, float ax, float ay, int count) {
+    const float bottomY = ay + kVerticalStepGui * static_cast<float>(count) - 3.0f;
+    for (int col = 0; col < 3; ++col) {
+        for (int j = 0; j < 20; ++j) {
+            const int sourceRow = 20 - j;
+            drawOffhandPixel(context, ax + static_cast<float>(j), ay + static_cast<float>(col),
+                             1.0f, 1.0f, kOffhandSlotPixels[sourceRow][col]);
+            drawOffhandPixel(context, ax + static_cast<float>(j), bottomY + static_cast<float>(col),
+                             1.0f, 1.0f, kOffhandSlotPixels[sourceRow][19 + col]);
+        }
+    }
 }
 
 // uku's 8x8 warning icon (warn.png) reproduced as code pixel data.

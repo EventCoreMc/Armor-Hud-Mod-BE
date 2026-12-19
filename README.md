@@ -7,7 +7,7 @@ A native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, ta
 - Flat pixel durability bars on armor pieces in all 14 states (hidden at full durability, then 13 px down to 1 px, and the 0 px empty black track just before breaking), built from code-drawn rectangles with the reference colors and 13x2 texture (colored top row, black track), plus Bar / Numeric / Percentage durability display.
 - Off-hand durability text and low-durability warning; optional main-hand durability text with an outline above the selected hotbar slot.
 - Warning icon with configurable bobbing and configurable durability thresholds.
-- No resource pack and no external texture files. All slot styles and empty armor-slot icons use the game's own built-in UI textures through the old fast native image method. **Offhand Slot** reuses the built-in hotbar slot textures, sliced with UVs and trimmed at the outer corners. The 8x8 warning icon and the 13x2 durability bars are drawn from code as pixel-snapped overlay rectangles using the reference palette, so they stay crisp when the icon bobs and need no image files.
+- No resource pack and no external texture files. All slot styles and empty armor-slot icons use the game's own built-in UI textures through the old fast native image method. **Offhand Slot** reuses the built-in hotbar slot textures in the middle, plus rounded corners drawn in code from the Java offhand slot pixel data. The 8x8 warning icon and the 13x2 durability bars are drawn from code as pixel-snapped overlay rectangles using the reference palette, so they stay crisp when the icon bobs and need no image files.
 - Handles existing config files from the old split `Armor` / `Hands` modules automatically.
 
 ## Options (defaults match uku3lig/armor-hud)
@@ -48,7 +48,7 @@ A native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, ta
 
 ## Bedrock notes
 
-- Slots use the old layout method: 20 x 22 GUI-unit cells, item icons 16 x 16 at inset (2, 3), 20 px horizontal step and 22 px vertical step. Hotbar style draws each cell with Bedrock's built-in hotbar textures and end caps. Offhand Slot draws full hotbar cells with the vanilla start and end caps on the outer ends, so the corners look rounded like the reference HUD. Background opacity is lowered so the slots look more see-through, like the Minecraft hotbar.
+- Slots use the old layout method: 20 x 22 GUI-unit cells, item icons 16 x 16 at inset (2, 3), 20 px horizontal step and 22 px vertical step. Hotbar style draws each cell with Bedrock's built-in hotbar textures and end caps. Offhand Slot draws sliced hotbar cells with rounded 3 px corner caps drawn in code from Minecraft Java's offhand slot texture, so the outer corners look like the Java offhand slot. Background opacity is lowered so the slots look more see-through, like the Minecraft hotbar.
 - Durability bars are 13 x 2 GUI units at item offset (2, 13). They use the 14 color/width states from the reference bar strip and are drawn as registered overlay images on top of the item icons, with a native rectangle fallback.
 - The widget is anchored to Bedrock's touch hotbar geometry (9 slots + `...` button, 203 x 22 GUI units) while preserving uku's spacing and offsets relative to the hotbar.
 - X and Y offsets move the widget for every anchor, including the default Hotbar anchor.
