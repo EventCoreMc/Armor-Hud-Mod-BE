@@ -47,6 +47,23 @@ constexpr float kWarningSizeGui = 8.0f;
 constexpr float kItemInsetXGui = 2.0f;
 constexpr float kItemInsetYGui = 3.0f;
 constexpr float kVanillaItemSize = 16.0f;
+constexpr std::array<const char*, 4> kHotbarTilePaths{
+    "textures/ui/hotbar_0",
+    "textures/ui/hotbar_1",
+    "textures/ui/hotbar_2",
+    "textures/ui/hotbar_3"
+};
+constexpr const char* kHotbarStartCapPath = "textures/ui/hotbar_start_cap";
+constexpr const char* kHotbarEndCapPath = "textures/ui/hotbar_end_cap";
+constexpr float kHotbarTileWidth = 20.0f;
+constexpr float kHotbarTileHeight = 22.0f;
+// Hotbar slot tile (20x22): opaque frame around the 16x16 middle
+// (x 2..17, y 3..18), which is dark yellow at alpha 186/255 in the texture.
+constexpr float kHotbarInteriorX0 = 2.0f;
+constexpr float kHotbarInteriorX1 = 18.0f;
+constexpr float kHotbarInteriorY0 = 3.0f;
+constexpr float kHotbarInteriorY1 = 19.0f;
+constexpr float kHotbarInteriorAlpha = 186.0f / 255.0f;
 constexpr const char* kArmorSlotOverlayPath = "textures/ui/armors_slot_overlay";
 constexpr std::size_t kArmorSlotOverlayFrames = 4;
 constexpr int kDurabilityBarMaxPixels = 13;
@@ -565,6 +582,12 @@ void drawImage(void* context, const ClientTexture& texture, const UiVec2& positi
     if (context && fn) fn(context, texture, position, size, uv, uvSize, false);
 }
 
+void fillRectangle(void* context, const RectangleArea& rect, const Color& color, float alpha = 1.0f) {
+    using Fn = void (*)(void*, const RectangleArea&, const Color&, float);
+    const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextFillRectangle);
+    if (context && fn) fn(context, rect, color, alpha);
+}
+
 void flushImages(void* context, float alpha = 1.0f) {
     using Fn = void (*)(void*, const Color&, float, const HashedString&);
     const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextFlushImages);
@@ -699,6 +722,136 @@ int getSelectedHotbarSlot(void* player) {
 // ---------------------------------------------------------------------------
 // Code-drawn art
 // ---------------------------------------------------------------------------
+
+// Cached texture handles for the built-in hotbar slot tiles and end caps.
+// Missing entries are requested again on later frames until the engine
+// returns a valid texture.
+const ClientTexture* getHotbarTile(void* context, int cell) {
+    static std::array<TexturePtr, 4> tiles{};
+    const std::size_t index = static_cast<std::size_t>(std::clamp(cell, 0, 3));
+    TexturePtr& tile = tiles[index];
+    if (!tile.clientTexture) tile = getTexture(context, ResourceLocation(kHotbarTilePaths[index]));
+    if (!tile.clientTexture) return nullptr;
+    return &tile.getClientTexture();
+}
+
+const ClientTexture* getHotbarCap(void* context, bool end) {
+    static TexturePtr startCap;
+    static TexturePtr endCap;
+    TexturePtr& cap = end ? endCap : startCap;
+    if (!cap.clientTexture) {
+        cap = getTexture(context, ResourceLocation(end ? kHotbarEndCapPath : kHotbarStartCapPath));
+    }
+    if (!cap.clientTexture) return nullptr;
+    return &cap.getClientTexture();
+}
+
+// Draws one UV-cropped part of a hotbar slot tile. Source values are in tile
+// pixels (20x22), destination values are GUI units (origin already added).
+void drawHotbarSlice(void* context, const ClientTexture& texture,
+                     float dstX, float dstY, float dstW, float dstH,
+                     float srcX, float srcY, float srcW, float srcH) {
+    if (dstW <= 0.0f || dstH <= 0.0f || srcW <= 0.0f || srcH <= 0.0f) return;
+    drawImage(context, texture, {dstX, dstY}, {dstW, dstH},
+              {srcX / kHotbarTileWidth, srcY / kHotbarTileHeight},
+              {srcW / kHotbarTileWidth, srcH / kHotbarTileHeight});
+}
+
+// Draws part of a hotbar tile (src rect in tile pixels) at dst (absolute GUI
+// units). Frame pixels come from the real texture; the 16x16 middle is filled
+// in code at the tile's own alpha, so it stays translucent even if the image
+// flush ignores texture alpha.
+void drawHotbarTilePart(void* context, const ClientTexture& texture,
+                        float dstX, float dstY,
+                        float srcX, float srcY, float srcW, float srcH) {
+    if (srcW <= 0.0f || srcH <= 0.0f) return;
+    const float sx1 = srcX + srcW;
+    const float sy1 = srcY + srcH;
+    const float ix0 = std::clamp(kHotbarInteriorX0, srcX, sx1);
+    const float ix1 = std::clamp(kHotbarInteriorX1, srcX, sx1);
+    const float iy0 = std::clamp(kHotbarInteriorY0, srcY, sy1);
+    const float iy1 = std::clamp(kHotbarInteriorY1, srcY, sy1);
+
+    auto frame = [&](float x0, float y0, float x1, float y1) {
+        if (x1 <= x0 || y1 <= y0) return;
+        drawHotbarSlice(context, texture, dstX + (x0 - srcX), dstY + (y0 - srcY),
+                        x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
+    };
+    frame(srcX, srcY, sx1, iy0);   // top
+    frame(srcX, iy1, sx1, sy1);    // bottom
+    frame(srcX, iy0, ix0, iy1);    // left
+    frame(ix1, iy0, sx1, iy1);     // right
+
+    if (ix1 > ix0 && iy1 > iy0) {
+        constexpr Color kInterior{39.0f / 255.0f, 37.0f / 255.0f, 5.0f / 255.0f, 1.0f};
+        fillRectangle(context,
+                      {dstX + (ix0 - srcX), dstX + (ix1 - srcX),
+                       dstY + (iy0 - srcY), dstY + (iy1 - srcY)},
+                      kInterior, kHotbarInteriorAlpha);
+    }
+}
+
+// Hotbar slot background used when collapsing slots is on: the first shown
+// slot uses hotbar_0, the next hotbar_1, and so on. The start cap sits on the
+// left of hotbar_0 and the end cap on the right of the last slot. Horizontal
+// strips use the 20x22 tiles side by side; vertical strips slice each tile to
+// 20-row cells so the slots connect, with the caps stretched along both sides.
+bool drawHotbarBackground(void* context, float ox, float oy, float stripX, float stripY, int count, bool vertical) {
+    if (count <= 0) return false;
+    const float ax = ox + stripX;
+    const float ay = oy + stripY;
+    const float tw = kHotbarTileWidth;
+    const float th = kHotbarTileHeight;
+    bool drewAny = false;
+    if (vertical) {
+        for (int cell = 0; cell < count; ++cell) {
+            const ClientTexture* tile = getHotbarTile(context, cell);
+            if (!tile) continue;
+            float srcY = 1.0f;
+            float dstY = ay + 1.0f + kVerticalStepGui * static_cast<float>(cell);
+            float h = th - 2.0f; // rows 1..20: no black caps between slots
+            if (count == 1) {
+                srcY = 0.0f;
+                dstY = ay;
+                h = th;
+            } else if (cell == 0) {
+                srcY = 0.0f;
+                dstY = ay;
+                h = th - 1.0f; // keeps the top cap row
+            } else if (cell == count - 1) {
+                h = th - 1.0f; // keeps the bottom cap row
+            }
+            drawHotbarTilePart(context, *tile, ax, dstY, 0.0f, srcY, tw, h);
+            drewAny = true;
+        }
+        if (!drewAny) return false;
+        const float bgHeight = kVerticalStepGui * static_cast<float>(count) + 2.0f;
+        if (const ClientTexture* startCap = getHotbarCap(context, false)) {
+            drawImage(context, *startCap, {ax - 1.0f, ay}, {1.0f, bgHeight});
+        }
+        if (const ClientTexture* endCap = getHotbarCap(context, true)) {
+            drawImage(context, *endCap, {ax + tw, ay}, {1.0f, bgHeight});
+        }
+        flushImages(context);
+        return true;
+    }
+    for (int i = 0; i < count; ++i) {
+        const ClientTexture* tile = getHotbarTile(context, i);
+        if (!tile) continue;
+        drawHotbarTilePart(context, *tile, ax + kStepGui * static_cast<float>(i), ay,
+                           0.0f, 0.0f, tw, th);
+        drewAny = true;
+    }
+    if (!drewAny) return false;
+    if (const ClientTexture* startCap = getHotbarCap(context, false)) {
+        drawImage(context, *startCap, {ax - 1.0f, ay}, {1.0f, kSizeGui});
+    }
+    if (const ClientTexture* endCap = getHotbarCap(context, true)) {
+        drawImage(context, *endCap, {ax + kStepGui * static_cast<float>(count), ay}, {1.0f, kSizeGui});
+    }
+    flushImages(context);
+    return true;
+}
 
 // Cached texture handle for the empty-armor overlay. Missing entries are
 // requested again on later frames until the engine returns a valid texture.
@@ -1435,6 +1588,12 @@ void ArmorHudModule::renderNative(void* context, void* client) {
             frame.warnings[static_cast<std::size_t>(frame.warningCount++)] = {xGui, yGui};
         }
     };
+    // Hotbar slot background: only when collapsing slots is on. Slot i uses
+    // hotbar_i and the start/end caps frame the first and last shown slot.
+    if (widgetVisible && config.widgetShown == WidgetShown::NotEmpty) {
+        drawHotbarBackground(context, ox, oy, widgetX, widgetY, entryCount, vertical);
+    }
+
     // Draw empty-slot icons first (behind items).
     bool drewEmptyIcons = false;
     if (widgetVisible) {
