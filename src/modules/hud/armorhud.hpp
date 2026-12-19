@@ -11,12 +11,10 @@
 
 // uku3lig Armor Hud parity module for Bedrock.
 // Single module: armor widget (4 armor pieces) plus main-hand / off-hand durability.
-// No resource pack: all slot styles and empty icons use the game's built-in UI textures
-// (rounded styles trim the hotbar slot textures with UVs); the Offhand Slot caps, warning
-// icon and durability bars are drawn in code.
+// No resource pack: empty-slot icons use the game's built-in UI texture; warning
+// icons and durability bars are drawn in code.
 class ArmorHudModule : public Module {
 public:
-    enum class Style { Hotbar = 0, RoundedCorners = 1, None = 2 };
     enum class WidgetShown { Always = 0, NotEmpty = 1 };
     enum class OffhandSlotBehavior { AlwaysIgnore = 0, Adhere = 1, AlwaysLeaveSpace = 2 };
     enum class DurabilityDisplay { Bar = 0, Numeric = 1, Percentage = 2 };
@@ -40,7 +38,6 @@ public:
 
 private:
     struct Config {
-        Style style = Style::None;
         WidgetShown widgetShown = WidgetShown::NotEmpty;
         OffhandSlotBehavior offhandSlotBehavior = OffhandSlotBehavior::Adhere;
         DurabilityDisplay durabilityDisplay = DurabilityDisplay::Bar;
@@ -78,14 +75,6 @@ private:
         int width = 0; // filled pixels, 0..13
     };
 
-    struct CornerSpec {
-        float xGui = 0.0f;
-        float yGui = 0.0f;
-        float wGui = 0.0f;
-        float hGui = 0.0f;
-        std::uint32_t color = 0;
-    };
-
     struct FrameState {
         bool valid = false;
         bool hasPlayer = false;
@@ -97,8 +86,6 @@ private:
         int warningCount = 0;
         std::array<BarSpec, 4> bars{};
         int barCount = 0;
-        std::array<CornerSpec, 136> corners{};
-        int cornerCount = 0;
     };
 
     Config snapshotConfig() const;

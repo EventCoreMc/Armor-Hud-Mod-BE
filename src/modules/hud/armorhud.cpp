@@ -47,19 +47,6 @@ constexpr float kWarningSizeGui = 8.0f;
 constexpr float kItemInsetXGui = 2.0f;
 constexpr float kItemInsetYGui = 3.0f;
 constexpr float kVanillaItemSize = 16.0f;
-constexpr const char* kHotbarTexturePath = "textures/ui/hotbar_1";
-constexpr const char* kHotbarStartCapPath = "textures/ui/hotbar_start_cap";
-constexpr const char* kHotbarEndCapPath = "textures/ui/hotbar_end_cap";
-constexpr float kHotbarTileWidth = 20.0f;
-constexpr float kHotbarTileHeight = 22.0f;
-// Hotbar slot tile (20x22): opaque frame around the 16x16 middle (x 2..17, y 3..18).
-// The middle colour and alpha are the tile texture's own (39,37,5 at alpha 186/255),
-// the same transparency the vanilla hotbar slot shows.
-constexpr float kHotbarInteriorX0 = 2.0f;
-constexpr float kHotbarInteriorX1 = 18.0f;
-constexpr float kHotbarInteriorY0 = 3.0f;
-constexpr float kHotbarInteriorY1 = 19.0f;
-constexpr float kHotbarInteriorAlpha = 186.0f / 255.0f;
 constexpr const char* kArmorSlotOverlayPath = "textures/ui/armors_slot_overlay";
 constexpr std::size_t kArmorSlotOverlayFrames = 4;
 constexpr int kDurabilityBarMaxPixels = 13;
@@ -291,22 +278,6 @@ std::string formatDoubleValue(double value) {
 bool isSliderConfigKey(std::string_view key) {
     return key == "offsetX" || key == "offsetY" || key == "warningBobIntensity" ||
            key == "minDurabilityValue" || key == "minDurabilityPercentage";
-}
-
-ArmorHudModule::Style parseStyleValue(std::string_view value, ArmorHudModule::Style fallback) {
-    value = trimView(value);
-    if (value == "hotbar") return ArmorHudModule::Style::Hotbar;
-    if (value == "rounded_corners" || value == "rounded") return ArmorHudModule::Style::RoundedCorners;
-    if (value == "none") return ArmorHudModule::Style::None;
-    return fallback;
-}
-const char* styleToken(ArmorHudModule::Style value) {
-    switch (value) {
-        case ArmorHudModule::Style::Hotbar: return "hotbar";
-        case ArmorHudModule::Style::RoundedCorners: return "rounded_corners";
-        case ArmorHudModule::Style::None: return "none";
-    }
-    return "hotbar";
 }
 
 // Collapsing slots toggle: on (true) = Not Empty, off (false) = Always.
@@ -594,12 +565,6 @@ void drawImage(void* context, const ClientTexture& texture, const UiVec2& positi
     if (context && fn) fn(context, texture, position, size, uv, uvSize, false);
 }
 
-void fillRectangle(void* context, const RectangleArea& rect, const Color& color, float alpha = 1.0f) {
-    using Fn = void (*)(void*, const RectangleArea&, const Color&, float);
-    const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextFillRectangle);
-    if (context && fn) fn(context, rect, color, alpha);
-}
-
 void flushImages(void* context, float alpha = 1.0f) {
     using Fn = void (*)(void*, const Color&, float, const HashedString&);
     const Fn fn = resolveFunction<Fn>(mem::SignatureId::MinecraftUIRenderContextFlushImages);
@@ -735,151 +700,6 @@ int getSelectedHotbarSlot(void* player) {
 // Code-drawn art
 // ---------------------------------------------------------------------------
 
-// Hotbar-look fallback: if the built-in slot textures cannot be loaded, each
-// slot is drawn with solid rectangles copied from the 20x22 hotbar slot tile:
-// black cap rows, gray frame bands and the dark-yellow middle at alpha 186/255.
-void drawHotbarFallbackCell(void* context, float nx, float ny, float srcX, float srcY, float w, float h) {
-    if (w <= 0.0f || h <= 0.0f) return;
-    const float dx = nx - srcX;
-    const float dy = ny - srcY;
-    const float fx0 = srcX;
-    const float fy0 = srcY;
-    const float fx1 = srcX + w;
-    const float fy1 = srcY + h;
-    auto band = [&](float x0, float y0, float x1, float y1, const Color& color) {
-        x0 = std::max(x0, fx0);
-        x1 = std::min(x1, fx1);
-        y0 = std::max(y0, fy0);
-        y1 = std::min(y1, fy1);
-        if (x1 > x0 && y1 > y0) fillRectangle(context, {dx + x0, dx + x1, dy + y0, dy + y1}, color, color.a);
-    };
-    constexpr float kLight = 150.0f / 255.0f;
-    constexpr float kDark = 93.0f / 255.0f;
-    constexpr float kMid = 126.0f / 255.0f;
-    const Color black{0.0f, 0.0f, 0.0f, 1.0f};
-    const Color light{kLight, kLight, kLight, 1.0f};
-    const Color dark{kDark, kDark, kDark, 1.0f};
-    const Color mid{kMid, kMid, kMid, 1.0f};
-    band(0.0f, 0.0f, 20.0f, 1.0f, black);
-    band(0.0f, 1.0f, 20.0f, 2.0f, light);
-    band(0.0f, 2.0f, 20.0f, 3.0f, dark);
-    band(0.0f, 3.0f, 1.0f, 19.0f, light);
-    band(1.0f, 3.0f, 2.0f, 19.0f, dark);
-    band(18.0f, 3.0f, 19.0f, 19.0f, mid);
-    band(19.0f, 3.0f, 20.0f, 19.0f, dark);
-    band(0.0f, 19.0f, 20.0f, 20.0f, mid);
-    band(0.0f, 20.0f, 20.0f, 21.0f, dark);
-    band(0.0f, 21.0f, 20.0f, 22.0f, black);
-    const float ix0 = std::max(kHotbarInteriorX0, fx0);
-    const float ix1 = std::min(kHotbarInteriorX1, fx1);
-    const float iy0 = std::max(kHotbarInteriorY0, fy0);
-    const float iy1 = std::min(kHotbarInteriorY1, fy1);
-    if (ix1 > ix0 && iy1 > iy0) {
-        constexpr Color kInteriorColor{39.0f / 255.0f, 37.0f / 255.0f, 5.0f / 255.0f, 1.0f};
-        fillRectangle(context, {dx + ix0, dx + ix1, dy + iy0, dy + iy1}, kInteriorColor, kHotbarInteriorAlpha);
-    }
-}
-
-void drawHotbarFallback(void* context, float nx, float ny, int count, bool vertical, bool roundedCorners) {
-    if (count <= 0) return;
-    const float tw = kHotbarTileWidth;
-    const float th = kHotbarTileHeight;
-    if (!vertical) {
-        for (int cell = 0; cell < count; ++cell) {
-            float srcX = 0.0f;
-            float dstX = nx + kStepGui * static_cast<float>(cell);
-            float w = tw;
-            if (roundedCorners) {
-                if (count == 1) {
-                    srcX = 2.0f;
-                    dstX += 2.0f;
-                    w = tw - 4.0f;
-                } else if (cell == 0) {
-                    srcX = 2.0f;
-                    dstX += 2.0f;
-                    w = tw - 2.0f;
-                } else if (cell == count - 1) {
-                    w = tw - 2.0f;
-                }
-            }
-            drawHotbarFallbackCell(context, dstX, ny, srcX, 0.0f, w, th);
-        }
-        return;
-    }
-    for (int cell = 0; cell < count; ++cell) {
-        float srcY = 1.0f;
-        float dstY = ny + 1.0f + kVerticalStepGui * static_cast<float>(cell);
-        float h = th - 2.0f;
-        if (roundedCorners) {
-            if (count == 1) {
-                srcY = 3.0f;
-                dstY = ny + 3.0f;
-                h = th - 4.0f;
-            } else if (cell == 0) {
-                srcY = 3.0f;
-                dstY = ny + 3.0f;
-                h = th - 4.0f;
-            } else if (cell == count - 1) {
-                h = th - 4.0f;
-            }
-        } else if (count == 1) {
-            srcY = 0.0f;
-            dstY = ny;
-            h = th;
-        } else if (cell == 0) {
-            srcY = 0.0f;
-            dstY = ny;
-            h = th - 1.0f;
-        } else if (cell == count - 1) {
-            h = th - 1.0f;
-        }
-        drawHotbarFallbackCell(context, nx, dstY, 0.0f, srcY, tw, h);
-    }
-}
-
-// Draws one UV-cropped part of a hotbar slot tile. Source values are in tile pixels
-// (20x22), destination values are GUI units (absolute, origin already added).
-void drawHotbarSlice(void* context, const ClientTexture& texture,
-                     float dstX, float dstY, float dstW, float dstH,
-                     float srcX, float srcY, float srcW, float srcH) {
-    if (dstW <= 0.0f || dstH <= 0.0f || srcW <= 0.0f || srcH <= 0.0f) return;
-    drawImage(context, texture, {dstX, dstY}, {dstW, dstH},
-              {srcX / kHotbarTileWidth, srcY / kHotbarTileHeight},
-              {srcW / kHotbarTileWidth, srcH / kHotbarTileHeight});
-}
-
-// Draws part of a hotbar tile (src rect in tile pixels) at dst (absolute GUI units).
-// Frame pixels come from the real texture; the 16x16 middle is filled in code at the
-// tile's own alpha, so it stays translucent however the image flush treats texture alpha.
-void drawHotbarTilePart(void* context, const ClientTexture& texture,
-                        float dstX, float dstY,
-                        float srcX, float srcY, float srcW, float srcH) {
-    if (srcW <= 0.0f || srcH <= 0.0f) return;
-    const float sx1 = srcX + srcW;
-    const float sy1 = srcY + srcH;
-    const float ix0 = std::clamp(kHotbarInteriorX0, srcX, sx1);
-    const float ix1 = std::clamp(kHotbarInteriorX1, srcX, sx1);
-    const float iy0 = std::clamp(kHotbarInteriorY0, srcY, sy1);
-    const float iy1 = std::clamp(kHotbarInteriorY1, srcY, sy1);
-
-    auto frame = [&](float x0, float y0, float x1, float y1) {
-        drawHotbarSlice(context, texture, dstX + (x0 - srcX), dstY + (y0 - srcY),
-                        x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
-    };
-    frame(srcX, srcY, sx1, iy0);   // top
-    frame(srcX, iy1, sx1, sy1);    // bottom
-    frame(srcX, iy0, ix0, iy1);    // left
-    frame(ix1, iy0, sx1, iy1);     // right
-
-    if (ix1 > ix0 && iy1 > iy0) {
-        constexpr Color kInterior{39.0f / 255.0f, 37.0f / 255.0f, 5.0f / 255.0f, 1.0f};
-        fillRectangle(context,
-                      {dstX + (ix0 - srcX), dstX + (ix1 - srcX),
-                       dstY + (iy0 - srcY), dstY + (iy1 - srcY)},
-                      kInterior, kHotbarInteriorAlpha);
-    }
-}
-
 // Cached texture handle for the empty-armor overlay. Missing entries are
 // requested again on later frames until the engine returns a valid texture.
 const ClientTexture* getArmorSlotOverlay(void* context) {
@@ -887,215 +707,6 @@ const ClientTexture* getArmorSlotOverlay(void* context) {
     if (!overlay.clientTexture) overlay = getTexture(context, ResourceLocation(kArmorSlotOverlayPath));
     if (!overlay.clientTexture) return nullptr;
     return &overlay.getClientTexture();
-}
-
-// Same method as BedrockTools: draw the game's built-in hotbar_1 slot texture
-// (20x22) with its own pixels and alpha (opaque frame, semi-transparent
-// dark-yellow middle), one drawImage per slot, then flush once with the default
-// UI material ("ui_textured_and_glcolor"). No resource pack and no colour fill.
-// Horizontal: tiles side by side with the start/end caps on the left/right ends.
-// Vertical: each tile is dissected; the black top row (0) and bottom row (21)
-// stay only on the first and last slot so interior slots connect into one strip.
-// The start/end caps are stretched along the left/right sides to frame the strip.
-bool drawHotbarTiles(void* context, float ox, float oy, float stripX, float stripY, int count, bool vertical) {
-    if (count <= 0) return false;
-    const float ax = ox + stripX;
-    const float ay = oy + stripY;
-    const float tw = kHotbarTileWidth;
-    const float th = kHotbarTileHeight;
-    TexturePtr tile = getTexture(context, ResourceLocation(kHotbarTexturePath));
-    if (!tile.clientTexture) return false;
-    const ClientTexture& texture = tile.getClientTexture();
-    if (vertical) {
-        for (int cell = 0; cell < count; ++cell) {
-            float srcY = 1.0f;
-            float dstY = ay + 1.0f + kVerticalStepGui * static_cast<float>(cell);
-            float h = th - 2.0f; // rows 1..20: no black caps between slots
-            if (count == 1) {
-                srcY = 0.0f;
-                dstY = ay;
-                h = th;
-            } else if (cell == 0) {
-                srcY = 0.0f;
-                dstY = ay;
-                h = th - 1.0f; // keeps the top cap row 0
-            } else if (cell == count - 1) {
-                h = th - 1.0f; // keeps the bottom cap row 21
-            }
-            drawHotbarTilePart(context, texture, ax, dstY, 0.0f, srcY, tw, h);
-        }
-        const float bgHeight = kVerticalStepGui * static_cast<float>(count) + 2.0f;
-        TexturePtr startCap = getTexture(context, ResourceLocation(kHotbarStartCapPath));
-        TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
-        if (startCap.clientTexture) drawImage(context, startCap.getClientTexture(), {ax - 1.0f, ay}, {1.0f, bgHeight});
-        if (endCap.clientTexture) drawImage(context, endCap.getClientTexture(), {ax + tw, ay}, {1.0f, bgHeight});
-        flushImages(context);
-        return true;
-    }
-    for (int i = 0; i < count; ++i) {
-        drawHotbarTilePart(context, texture, ax + kStepGui * static_cast<float>(i), ay,
-                           0.0f, 0.0f, tw, th);
-    }
-    TexturePtr startCap = getTexture(context, ResourceLocation(kHotbarStartCapPath));
-    TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
-    if (startCap.clientTexture) drawImage(context, startCap.getClientTexture(), {ax - 1.0f, ay}, {1.0f, kSizeGui});
-    if (endCap.clientTexture) drawImage(context, endCap.getClientTexture(), {ax + kStepGui * static_cast<float>(count), ay}, {1.0f, kSizeGui});
-    flushImages(context);
-    return true;
-}
-
-template <typename AddRect>
-void addOffhandHorizontalCaps(float ax, float ay, int count, AddRect&& addRect);
-template <typename AddRect>
-void addOffhandVerticalCaps(float ax, float ay, int count, AddRect&& addRect);
-
-// Offhand Slot style: hotbar cells in the middle with rounded 3 px corners from
-// Minecraft Java's 22x22 offhand slot sprite on the outer ends. The corner pixels
-// are collected as overlay rectangles so no per-pixel native draw calls are made.
-template <typename AddRect>
-bool drawRoundedCornerHotbarTiles(void* context, float ox, float oy, float x0, float y0, int count, bool vertical,
-                                  AddRect&& addRect) {
-    if (count <= 0) return false;
-    const float tw = kHotbarTileWidth;
-    const float th = kHotbarTileHeight;
-    const float ax = ox + x0;
-    const float ay = oy + y0;
-
-    TexturePtr tile = getTexture(context, ResourceLocation(kHotbarTexturePath));
-    if (!tile.clientTexture) return false;
-    const ClientTexture& texture = tile.getClientTexture();
-
-    if (!vertical) {
-        for (int cell = 0; cell < count; ++cell) {
-            const float cellX = ax + kStepGui * static_cast<float>(cell);
-            float srcX = 0.0f;
-            float dstX = cellX;
-            float w = tw;
-            if (count == 1) {
-                srcX = 2.0f;
-                dstX = cellX + 2.0f;
-                w = tw - 4.0f;
-            } else if (cell == 0) {
-                srcX = 2.0f;
-                dstX = cellX + 2.0f;
-                w = tw - 2.0f;
-            } else if (cell == count - 1) {
-                w = tw - 2.0f;
-            }
-            drawHotbarTilePart(context, texture, dstX, ay, srcX, 0.0f, w, th);
-        }
-        flushImages(context);
-        addOffhandHorizontalCaps(x0, y0, count, addRect);
-        return true;
-    }
-
-    // Vertical strip: 22 GUI units wide (tiles + 1 px black cap columns on both
-    // sides) and 20*count + 2 high. Tiles are dissected into 20-row cells; the
-    // top/bottom black rows are replaced by the rotated Java offhand caps.
-    for (int cell = 0; cell < count; ++cell) {
-        float srcY = 1.0f;
-        float dstY = ay + 1.0f + kVerticalStepGui * static_cast<float>(cell);
-        float h = th - 2.0f; // rows 1..20
-        if (count == 1) {
-            srcY = 3.0f;
-            dstY = ay + 3.0f;
-            h = th - 4.0f; // rows 3..20
-        } else if (cell == 0) {
-            srcY = 3.0f;
-            dstY = ay + 3.0f;
-            h = th - 4.0f; // rows 3..20
-        } else if (cell == count - 1) {
-            h = th - 4.0f; // rows 1..18
-        }
-        drawHotbarTilePart(context, texture, ax, dstY, 0.0f, srcY, tw, h);
-    }
-    const float midHeight = kVerticalStepGui * static_cast<float>(count) - 4.0f;
-    if (midHeight > 0.0f) {
-        TexturePtr startCap = getTexture(context, ResourceLocation(kHotbarStartCapPath));
-        TexturePtr endCap = getTexture(context, ResourceLocation(kHotbarEndCapPath));
-        if (startCap.clientTexture) drawImage(context, startCap.getClientTexture(), {ax - 1.0f, ay + 3.0f}, {1.0f, midHeight});
-        if (endCap.clientTexture) drawImage(context, endCap.getClientTexture(), {ax + tw, ay + 3.0f}, {1.0f, midHeight});
-    }
-    flushImages(context);
-    addOffhandVerticalCaps(x0, y0, count, addRect);
-    return true;
-}
-
-// Minecraft Java's 22x22 offhand slot sprite (hotbar_offhand_left), packed as
-// 0xAARRGGBB. The Offhand Slot style draws its rounded corner caps from this
-// pixel data in code, so the corners match the Java offhand slot.
-constexpr std::uint32_t kOffhandSlotPixels[22][22] = {
-    {0x00000000, 0x0D000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF010101, 0xFF020202, 0xFF020202, 0xFF030303, 0xFF040404, 0xFF050505, 0xF1060606, 0x0B000000, 0x00000000},
-    {0x0B000000, 0xF4090909, 0xFFC5C5C5, 0xFFA5A5A5, 0xFFA5A5A5, 0xFF909090, 0xFF919191, 0xFFA7A7A7, 0xFF919191, 0xFF939393, 0xFF939393, 0xFF939393, 0xFF929292, 0xFF929292, 0xFF929292, 0xFF929292, 0xFF919191, 0xFF919191, 0xFF919191, 0xFF8B8B8B, 0xF3040404, 0x0D000000},
-    {0xF2070707, 0xFFA1A1A1, 0xFF616161, 0xFF5F5F5F, 0xFF5F5F5F, 0xFF676767, 0xFF5D5D5D, 0xFF5E5E5E, 0xFF626262, 0xFF5A5A5A, 0xFF5C5C5C, 0xFF5A5A5A, 0xFE5C5C5C, 0xFE595959, 0xFD5C5C5C, 0xFD656565, 0xFD606060, 0xFC585858, 0xFC5B5B5B, 0xFF6F6F6F, 0xFF595959, 0xFF000000},
-    {0xFF060606, 0xFFA8A8A8, 0xFC636363, 0xBC070707, 0xBB070707, 0xBB060606, 0xBB050505, 0xBA050505, 0xBA050505, 0xBA040404, 0xBA040404, 0xBA0A0A04, 0xBA040404, 0xBA080904, 0xBA040404, 0xBA040404, 0xBA040404, 0xBA050504, 0xBC0A0A09, 0xFF727272, 0xFF5C5C5C, 0xFF000000},
-    {0xFF040404, 0xFF929292, 0xFC5E5E5E, 0xBA040404, 0xBA1A1C04, 0xBA262404, 0xBA262404, 0xBA191A04, 0xBA262405, 0xBA272406, 0xBA2D290A, 0xBA272405, 0xBA262405, 0xBA262305, 0xBA161804, 0xBA272505, 0xBA272505, 0xBA272505, 0xBC2A280A, 0xFF7C7C7C, 0xFF535353, 0xFF000000},
-    {0xFF040404, 0xFFA8A8A8, 0xFD5B5B5B, 0xBA040404, 0xBA262404, 0xBA272505, 0xBA272505, 0xBA262404, 0xBA252404, 0xBA272505, 0xBA272505, 0xBA262404, 0xBA252404, 0xBA252404, 0xBA292506, 0xBA272505, 0xBA272505, 0xBA272505, 0xBB292609, 0xFF7D7D7D, 0xFF5A5A5A, 0xFF000000},
-    {0xFF020202, 0xFF939393, 0xFD656565, 0xBA040404, 0xBA272505, 0xBA2B2707, 0xBA262404, 0xBA191A04, 0xBA262404, 0xBA252404, 0xBA252404, 0xBA272505, 0xBA2A2607, 0xBA2B2707, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA2B2808, 0xBB292708, 0xFF7D7D7D, 0xFF585858, 0xFF000000},
-    {0xFF020202, 0xFF929292, 0xFD5C5C5C, 0xBA040404, 0xBA2B2707, 0xBA2D2A09, 0xBA262404, 0xBA1B1D04, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA262405, 0xBA202205, 0xBA2D290A, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA2D2A09, 0xBB282607, 0xFF7D7D7D, 0xFF5B5B5B, 0xFF000000},
-    {0xFF010101, 0xFF929292, 0xFE5C5C5C, 0xBA040404, 0xBA272505, 0xBA2A2607, 0xBA272505, 0xBA2D290A, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA262404, 0xBA1E2106, 0xFF7D7D7D, 0xFF5C5C5C, 0xFF000000},
-    {0xFF000000, 0xFF929292, 0xFE5C5C5C, 0xBA040404, 0xBA272505, 0xBA272505, 0xBA272405, 0xBA272505, 0xBA262404, 0xBA1D2004, 0xBA262404, 0xBA1B1D04, 0xBA272505, 0xBA262405, 0xBA272505, 0xBA292506, 0xBA262404, 0xBA161804, 0xBA272505, 0xFF7D7D7D, 0xFF5F5F5F, 0xFF000000},
-    {0xFF000000, 0xFF939393, 0xFF5F5F5F, 0xBA040404, 0xBA272505, 0xBA292506, 0xBA1B1D04, 0xBA272505, 0xBA272505, 0xBA272406, 0xBA202205, 0xBA272505, 0xBA2D290A, 0xBA222205, 0xBA262404, 0xBA272505, 0xBA252404, 0xBA2D290A, 0xBA272505, 0xFF7E7E7E, 0xFF616161, 0xFF000000},
-    {0xFF000000, 0xFF939393, 0xFF5D5D5D, 0xBA040404, 0xBA1D2004, 0xBA272406, 0xBA262404, 0xBA292506, 0xBA2B2707, 0xBA252404, 0xBA252404, 0xBA262404, 0xBA272505, 0xBA272505, 0xBA1B1D04, 0xBA272505, 0xBA272405, 0xBA252404, 0xBA272505, 0xFF898989, 0xFF5D5D5D, 0xFF000000},
-    {0xFF000000, 0xFF939393, 0xFF5D5D5D, 0xBA040404, 0xBA292406, 0xBA272405, 0xBA272505, 0xBA272505, 0xBA1B1D04, 0xBA272505, 0xBA2D2A09, 0xBA252404, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA2B2707, 0xBA262305, 0xBA272505, 0xBA2D2A09, 0xFF737373, 0xFF5C5C5C, 0xFF000000},
-    {0xFF000000, 0xFF919191, 0xFF666666, 0xBA060605, 0xBA262405, 0xBA272505, 0xBA1B1D04, 0xBA292406, 0xBA262405, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA292506, 0xBA262405, 0xBA272505, 0xBA272405, 0xBA191A04, 0xBA262404, 0xBA272405, 0xFE7D7D7D, 0xFF5A5A5A, 0xFF000000},
-    {0xFF000000, 0xFF919191, 0xFF676767, 0xBA070705, 0xBA262404, 0xBA272505, 0xBA262404, 0xBA292506, 0xBA292506, 0xBA272505, 0xBA272505, 0xBA272405, 0xBA272405, 0xBA1B1D04, 0xBA262405, 0xBA262405, 0xBA2B2707, 0xBA191A04, 0xBA262404, 0xFE7D7D7C, 0xFF5D5D5D, 0xFF010101},
-    {0xFF000000, 0xFF909090, 0xFF5E5E5E, 0xBB050505, 0xBA2D2A09, 0xBA272505, 0xBA1D2004, 0xBA262405, 0xBA1B1D04, 0xBA262404, 0xBA252404, 0xBA262404, 0xBA272505, 0xBA202205, 0xBA292506, 0xBA252404, 0xBA1B1D04, 0xBA202204, 0xBA262405, 0xFD797978, 0xFF5B5B5B, 0xFF010101},
-    {0xFF000000, 0xFF909090, 0xFF5E5E5E, 0xBB060606, 0xBA262405, 0xBA2D2A09, 0xBA262505, 0xBA292506, 0xBA262405, 0xBA252404, 0xBA262404, 0xBA272505, 0xBA292506, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272405, 0xFD7C7C7C, 0xFF676767, 0xFF020202},
-    {0xFF000000, 0xFF8E8E8E, 0xFF5E5E5E, 0xBB070707, 0xBA262404, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA272505, 0xBA2F2B0D, 0xBA262405, 0xBA272405, 0xBA272505, 0xBA272505, 0xBA272405, 0xFD7C7C7B, 0xFF5D5D5D, 0xFF020202},
-    {0xFF000000, 0xFF8E8E8E, 0xFF5E5E5E, 0xBC070707, 0xBA252304, 0xBA272505, 0xBA191A04, 0xBA242304, 0xBA262404, 0xBA1B1D04, 0xBA262404, 0xBA272405, 0xBA272505, 0xBA282607, 0xBB181A06, 0xBB282609, 0xBB292708, 0xBC2B290A, 0xBC2B290A, 0xFC7D7D7D, 0xFF5E5E5E, 0xFF020202},
-    {0xFF000000, 0xFF8D8D8D, 0xFF707070, 0xFC7A7A7A, 0xFD7C7C7B, 0xFD7C7C7C, 0xFD7C7C7C, 0xFE7D7D7C, 0xFE7D7D7D, 0xFF7E7E7E, 0xFF7E7E7E, 0xFF7E7E7E, 0xFF888888, 0xFF838383, 0xFF7D7D7D, 0xFF7D7D7D, 0xFF707070, 0xFF868686, 0xFF7F7F7F, 0xFF7C7C7C, 0xFF5A5A5A, 0xF1030303},
-    {0x0C000000, 0xF4060606, 0xFF636363, 0xFF5E5E5E, 0xFF5D5D5D, 0xFF606060, 0xFF5D5D5D, 0xFF5D5D5D, 0xFF626262, 0xFF626262, 0xFF5D5D5D, 0xFF5A5A5A, 0xFF5C5C5C, 0xFF656565, 0xFF5B5B5B, 0xFF5B5B5B, 0xFF636363, 0xFF5A5A5A, 0xFF595959, 0xFF595959, 0xF3030303, 0x0A000000},
-    {0x00000000, 0x0A000000, 0xF2030303, 0xFF020202, 0xFF020202, 0xFF010101, 0xFF010101, 0xFF010101, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0xFF000000, 0x0C000000, 0x00000000},
-};
-
-// Adds one horizontal run of equal pixels from a cap row, skipping transparent pixels.
-template <typename AddRect>
-void addOffhandCapRow(int row, int firstCol, int columns, float startX, float y, AddRect&& addRect) {
-    int col = 0;
-    while (col < columns) {
-        const std::uint32_t color = kOffhandSlotPixels[row][firstCol + col];
-        if ((color >> 24) == 0) { ++col; continue; }
-        int end = col + 1;
-        while (end < columns && kOffhandSlotPixels[row][firstCol + end] == color) ++end;
-        addRect(startX + static_cast<float>(col), y, static_cast<float>(end - col), 1.0f, color);
-        col = end;
-    }
-}
-
-template <typename AddRect>
-void addOffhandHorizontalCaps(float ax, float ay, int count, AddRect&& addRect) {
-    const float leftX = ax - 1.0f;
-    const float rightX = ax + kStepGui * static_cast<float>(count) - 2.0f;
-    for (int row = 0; row < 22; ++row) {
-        addOffhandCapRow(row, 0, 3, leftX, ay + static_cast<float>(row), addRect);
-        addOffhandCapRow(row, 19, 3, rightX, ay + static_cast<float>(row), addRect);
-    }
-}
-
-// Vertical strips: the Java offhand caps are rotated 90 degrees into full-width
-// 22 px by 3 px bands on the top and bottom ends, so the four corners round off
-// exactly like the horizontal Offhand Slot background.
-template <typename AddRect>
-void addOffhandVerticalCaps(float ax, float ay, int count, AddRect&& addRect) {
-    const float leftX = ax - 1.0f;
-    const float topY = ay;
-    const float bottomY = ay + kVerticalStepGui * static_cast<float>(count) - 1.0f;
-    for (int capRow = 0; capRow < 3; ++capRow) {
-        for (int side = 0; side < 2; ++side) {
-            const float y = (side == 0 ? topY : bottomY) + static_cast<float>(capRow);
-            const int sourceCol = side == 0 ? capRow : 19 + capRow;
-            int j = 0;
-            while (j < 22) {
-                const std::uint32_t color = kOffhandSlotPixels[21 - j][sourceCol];
-                if ((color >> 24) == 0) { ++j; continue; }
-                int end = j + 1;
-                while (end < 22 && kOffhandSlotPixels[21 - end][sourceCol] == color) ++end;
-                addRect(leftX + static_cast<float>(j), y, static_cast<float>(end - j), 1.0f, color);
-                j = end;
-            }
-        }
-    }
 }
 
 // 32x32 warning icon art drawn in code inside the 8x8 GUI-unit box. It is a
@@ -1356,8 +967,6 @@ void ArmorHudModule::onMenuRegistered() {
 
     // Background tab.
     addToggle("enabled", "Enabled", "style", true, enabledNow);
-    addChoice("style", "Background", "style", "none", styleToken(cfg.style),
-              {{"hotbar", "Hotbar"}, {"rounded_corners", "Offhand Slot"}, {"none", "None"}});
     addToggle("widgetShown", "Collapsing slots", "style", true, cfg.widgetShown == WidgetShown::NotEmpty,
               "On shows only slots with armor pieces, off shows all slots");
     addChoice("offhandSlotBehavior", "Offhand Slot", "style", "adhere", offhandBehaviorToken(cfg.offhandSlotBehavior),
@@ -1439,9 +1048,7 @@ bool ArmorHudModule::onMenuConfigChanged(std::string_view key, std::string_view 
             if (parseDoubleString(value, parsed)) field = std::clamp(parsed, lo, hi);
         };
 
-        if (key == "style") {
-            m_config.style = parseStyleValue(value, m_config.style);
-        } else if (key == "widgetShown") {
+        if (key == "widgetShown") {
             m_config.widgetShown = parseWidgetShownValue(value, m_config.widgetShown);
         } else if (key == "offhandSlotBehavior") {
             m_config.offhandSlotBehavior = parseOffhandBehaviorValue(value, m_config.offhandSlotBehavior);
@@ -1548,7 +1155,6 @@ void ArmorHudModule::loadConfig(const nlohmann::json& j) {
     };
 
     std::string text;
-    if (readString("style", text)) m_config.style = parseStyleValue(text, m_config.style);
     if (j.contains("widgetShown")) {
         if (j["widgetShown"].is_boolean()) {
             m_config.widgetShown = j["widgetShown"].get<bool>() ? WidgetShown::NotEmpty : WidgetShown::Always;
@@ -1615,20 +1221,13 @@ void ArmorHudModule::loadConfig(const nlohmann::json& j) {
         }
         m_config.durabilityDisplay = (oldText != 0) ? DurabilityDisplay::Numeric : DurabilityDisplay::Bar;
     }
-    if (!j.contains("style") && j.contains("m_hotbarBackground") && j["m_hotbarBackground"].is_boolean()) {
-        if (!j["m_hotbarBackground"].get<bool>()) m_config.style = Style::None;
-    }
     if (!j.contains("offHandDurability")) readBool("m_offhandDurability", m_config.offHandDurability);
     if (!j.contains("mainHandDurability")) readBool("m_mainhandDurability", m_config.mainHandDurability);
-
-    // Slot background is turned off for now; existing configs start with no background.
-    m_config.style = Style::None;
 }
 
 void ArmorHudModule::saveConfig(nlohmann::json& j) {
     Module::saveConfig(j);
     std::lock_guard lock(m_configMutex);
-    j["style"] = styleToken(m_config.style);
     j["widgetShown"] = widgetShownToken(m_config.widgetShown);
     j["offhandSlotBehavior"] = offhandBehaviorToken(m_config.offhandSlotBehavior);
     j["durabilityDisplay"] = durabilityDisplayToken(m_config.durabilityDisplay);
@@ -1836,38 +1435,15 @@ void ArmorHudModule::renderNative(void* context, void* client) {
             frame.warnings[static_cast<std::size_t>(frame.warningCount++)] = {xGui, yGui};
         }
     };
-    auto addCornerRect = [&](float xGui, float yGui, float wGui, float hGui, std::uint32_t color) {
-        if (frame.cornerCount < static_cast<int>(frame.corners.size())) {
-            frame.corners[static_cast<std::size_t>(frame.cornerCount++)] = {xGui, yGui, wGui, hGui, color};
-        }
-    };
-
-    // Draw the old-style slot background and empty-slot icons first (behind items).
-    bool drewBackgroundFill = false;
-    bool drewBackgroundImages = false;
+    // Draw empty-slot icons first (behind items).
+    bool drewEmptyIcons = false;
     if (widgetVisible) {
-        if (config.style == Style::Hotbar) {
-            if (!drawHotbarTiles(context, ox, oy, widgetX, widgetY, entryCount, vertical)) {
-                drawHotbarFallback(context, ox + widgetX, oy + widgetY, entryCount, vertical, false);
-                drewBackgroundFill = true;
-            }
-        } else if (config.style == Style::RoundedCorners) {
-            if (!drawRoundedCornerHotbarTiles(context, ox, oy, widgetX, widgetY, entryCount, vertical, addCornerRect)) {
-                drawHotbarFallback(context, ox + widgetX, oy + widgetY, entryCount, vertical, true);
-                if (vertical) {
-                    addOffhandVerticalCaps(widgetX, widgetY, entryCount, addCornerRect);
-                } else {
-                    addOffhandHorizontalCaps(widgetX, widgetY, entryCount, addCornerRect);
-                }
-                drewBackgroundFill = true;
-            }
-        }
         const bool drawEmptySlots = config.iconsShown && config.widgetShown == WidgetShown::Always;
         if (drawEmptySlots) {
-            drewBackgroundImages = drawEmptyArmorIcons(context, ox, oy, widgetX, widgetY, entries, entryCount, vertical);
+            drewEmptyIcons = drawEmptyArmorIcons(context, ox, oy, widgetX, widgetY, entries, entryCount, vertical);
         }
     }
-    if (drewBackgroundFill || drewBackgroundImages) flushImages(context);
+    if (drewEmptyIcons) flushImages(context);
 
     // Plan armor slot contents and build overlay text / warning specs.
     for (int i = 0; i < entryCount; ++i) {
@@ -2085,27 +1661,7 @@ void ArmorHudModule::onFrame() {
     const bool fontReady = minecraftFontRegistered.load(std::memory_order_acquire);
     std::vector<pl::modmenu::DrawCommand> commands;
     commands.reserve(frame.texts.size() + static_cast<std::size_t>(frame.warningCount) * 192 +
-                     static_cast<std::size_t>(frame.barCount) * 2 + static_cast<std::size_t>(frame.cornerCount));
-    if (frame.cornerCount > 0) {
-        // Offhand Slot corner caps: Java offhand slot pixels drawn as batched
-        // overlay rectangles snapped to whole pixels (no per-pixel native calls).
-        for (int i = 0; i < frame.cornerCount; ++i) {
-            const CornerSpec& corner = frame.corners[static_cast<std::size_t>(i)];
-            const float x0 = std::round((frame.originX + corner.xGui) * scale);
-            const float y0 = std::round((frame.originY + corner.yGui) * scale);
-            const float x1 = std::round((frame.originX + corner.xGui + corner.wGui) * scale);
-            const float y1 = std::round((frame.originY + corner.yGui + corner.hGui) * scale);
-            if (x1 <= x0 || y1 <= y0) continue;
-            pl::modmenu::DrawCommand pixel;
-            pixel.type = pl::modmenu::DrawCommandType::RectFilled;
-            pixel.color = corner.color;
-            pixel.x = x0;
-            pixel.y = y0;
-            pixel.w = x1 - x0;
-            pixel.h = y1 - y0;
-            commands.push_back(std::move(pixel));
-        }
-    }
+                     static_cast<std::size_t>(frame.barCount) * 2);
     if (frame.barCount > 0) {
         // Flat 13x2 pixel bar built from code rectangles: black track plus a
         // colored top row for the filled pixels, one GUI pixel per texel.
