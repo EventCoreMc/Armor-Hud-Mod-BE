@@ -4,7 +4,7 @@
 #include <filesystem>
 #include <string>
 
-namespace armor_durability_status::core {
+namespace events_armor_hud::core {
 
 class Runtime {
 public:

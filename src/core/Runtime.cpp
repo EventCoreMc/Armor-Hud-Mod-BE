@@ -4,10 +4,9 @@
 #include "launcher/ModuleMenu.hpp"
 #include "launcher/OverlayBridge.hpp"
 #include "modules/ModuleRegistry.hpp"
-#include "modules/misc/nodisconnect.hpp"
 #include "core/memory/Hooks.hpp"
-#include <armor_durability_status/events/EventBus.hpp>
-#include <armor_durability_status/memory/Signatures.hpp>
+#include <events_armor_hud/events/EventBus.hpp>
+#include <events_armor_hud/memory/Signatures.hpp>
 #include <pl/Input.hpp>
 #include <atomic>
 #include <cstring>
@@ -16,7 +15,7 @@
 #include <mutex>
 #include <unistd.h>
 
-namespace armor_durability_status::core {
+namespace events_armor_hud::core {
 namespace {
 std::atomic_bool enabled = false;
 std::atomic_bool resolved = false;
@@ -25,7 +24,7 @@ std::mutex resolveMutex;
 std::mutex installMutex;
 thread_local bool resolvingFromDlopen = false;
 void* (*dlopenOriginal)(const char*, int) = nullptr;
-armor_durability_status::hooks::Handle dlopenHook = nullptr;
+events_armor_hud::hooks::Handle dlopenHook = nullptr;
 bool eventsWired = false;
 int containerDepth = 0;
 int chatDepth = 0;
@@ -77,7 +76,7 @@ bool Runtime::resolveSignatures() {
     std::lock_guard lock(resolveMutex);
     if (resolved.load(std::memory_order_acquire)) return true;
     ResolveGuard guard;
-    const bool ok = armor_durability_status::memory::resolveAll("libminecraftpe.so");
+    const bool ok = events_armor_hud::memory::resolveAll("libminecraftpe.so");
     resolved.store(ok, std::memory_order_release);
     return ok;
 }
@@ -85,7 +84,7 @@ bool Runtime::resolveSignatures() {
 void Runtime::wireEvents() {
     if (eventsWired) return;
     eventsWired = true;
-    using namespace armor_durability_status::events;
+    using namespace events_armor_hud::events;
     bus().subscribe<FrameEvent>([](auto&) {
         ModuleRegistry::get().onFrame();
         launcher::pollOverlayBridge();
@@ -114,7 +113,7 @@ bool Runtime::install() {
     registerAllModules();
     wireEvents();
     ModuleRegistry::get().initialize();
-    armor_durability_status::config::ConfigManager::get().load();
+    events_armor_hud::config::ConfigManager::get().load();
     registerModulesWithLauncher();
     installed.store(true, std::memory_order_release);
     return true;
@@ -129,7 +128,7 @@ bool Runtime::load(pl::mod::ModContext& context) {
     mModId = context.id();
     launcher::initializeOverlayBridge(context.javaVm());
     mResourceDirectory = context.resourceDir();
-    armor_durability_status::config::ConfigManager::get().setConfigPath((context.configDir() / "config.json").string());
+    events_armor_hud::config::ConfigManager::get().setConfigPath((context.configDir() / "config.json").string());
     if (!launcherContext()) return true;
     void* minecraft = dlopen("libminecraftpe.so", RTLD_NOW | RTLD_NOLOAD);
     if (minecraft) {
@@ -137,16 +136,15 @@ bool Runtime::load(pl::mod::ModContext& context) {
         dlclose(minecraft);
         return true;
     }
-    armor_durability_status::hooks::LibraryHandle libdl = armor_durability_status::hooks::openLibrary("libdl.so");
+    events_armor_hud::hooks::LibraryHandle libdl = events_armor_hud::hooks::openLibrary("libdl.so");
     if (!libdl) return true;
-    void* symbol = reinterpret_cast<void*>(armor_durability_status::hooks::symbol(libdl, "dlopen"));
-    if (symbol) dlopenHook = armor_durability_status::hooks::install(symbol, reinterpret_cast<void*>(dlopenDetour), reinterpret_cast<void**>(&dlopenOriginal));
-    armor_durability_status::hooks::closeLibrary(libdl);
+    void* symbol = reinterpret_cast<void*>(events_armor_hud::hooks::symbol(libdl, "dlopen"));
+    if (symbol) dlopenHook = events_armor_hud::hooks::install(symbol, reinterpret_cast<void*>(dlopenDetour), reinterpret_cast<void**>(&dlopenOriginal));
+    events_armor_hud::hooks::closeLibrary(libdl);
     return true;
 }
 
 bool Runtime::enable(pl::mod::ModContext&) {
-    NoDisconnectModule::setRuntimeActive(true);
     enabled.store(true, std::memory_order_release);
     if (!launcherContext()) return true;
     if (!resolved.load(std::memory_order_acquire)) {
@@ -160,16 +158,14 @@ bool Runtime::enable(pl::mod::ModContext&) {
 }
 
 bool Runtime::disable(pl::mod::ModContext&) {
-    NoDisconnectModule::setRuntimeActive(false);
     enabled.store(false, std::memory_order_release);
-    armor_durability_status::config::ConfigManager::get().flush();
+    events_armor_hud::config::ConfigManager::get().flush();
     return true;
 }
 
 bool Runtime::unload(pl::mod::ModContext&) {
-    NoDisconnectModule::setRuntimeActive(false);
     enabled.store(false, std::memory_order_release);
-    armor_durability_status::config::ConfigManager::get().flush();
+    events_armor_hud::config::ConfigManager::get().flush();
     return true;
 }
 

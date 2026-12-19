@@ -17,7 +17,7 @@ public:
     bool hideInHudEditor = false;
     int keybind = 0;
 
-    Module(const char* n, const char* d) : name(n), description(d), moduleId(std::string("armor_durability_status.") + n) {}
+    Module(const char* n, const char* d) : name(n), description(d), moduleId(std::string("events_armor_hud.") + n) {}
     virtual ~Module() = default;
 
     virtual void onInit()     {}

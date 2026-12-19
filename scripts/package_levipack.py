@@ -7,7 +7,8 @@ from pathlib import Path
 
 VALUE_PATTERN = re.compile(r'^\s*inline\s+constexpr\s+std::string_view\s+(Name|Author|Description|Version)\s*=\s*"((?:\\.|[^"\\])*)";\s*$')
 REQUIRED_VALUES = ("Name", "Author", "Description", "Version")
-LIBRARY_ENTRY = "libArmorDurabilityStatus.so"
+LIBRARY_ENTRY = "libEventsArmorHud.so"
+PACKAGE_PREFIX = "eah"
 
 
 def parse_version(path: Path) -> dict[str, str]:
@@ -36,7 +37,13 @@ def build_manifest(values: dict[str, str]) -> dict[str, object]:
     }
 
 
-def write_package(library: Path, icon: Path, font: Path, version_header: Path, output: Path) -> None:
+def package_file_name(values: dict[str, str], minecraft_version: str) -> str:
+    if not minecraft_version:
+        raise ValueError("Minecraft version must not be empty")
+    return f"{PACKAGE_PREFIX}-{values['Version']}-{minecraft_version}.mcmod"
+
+
+def write_package(library: Path, icon: Path, font: Path, version_header: Path, minecraft_version: str, output_dir: Path) -> Path:
     if not library.is_file():
         raise FileNotFoundError(f"Library not found: {library}")
     if not icon.is_file():
@@ -46,8 +53,10 @@ def write_package(library: Path, icon: Path, font: Path, version_header: Path, o
     if not version_header.is_file():
         raise FileNotFoundError(f"Version header not found: {version_header}")
 
-    manifest = build_manifest(parse_version(version_header))
-    output.parent.mkdir(parents=True, exist_ok=True)
+    values = parse_version(version_header)
+    manifest = build_manifest(values)
+    output = output_dir / package_file_name(values, minecraft_version)
+    output_dir.mkdir(parents=True, exist_ok=True)
     if output.exists():
         output.unlink()
 
@@ -73,6 +82,7 @@ def write_package(library: Path, icon: Path, font: Path, version_header: Path, o
             raise RuntimeError("Icon verification failed")
         if archive.getinfo("resources/minecraft.ttf").file_size != font.stat().st_size:
             raise RuntimeError("Font verification failed")
+    return output
 
 
 def main() -> int:
@@ -81,14 +91,15 @@ def main() -> int:
     parser.add_argument("--icon", required=True, type=Path)
     parser.add_argument("--font", required=True, type=Path)
     parser.add_argument("--version-header", required=True, type=Path)
-    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--minecraft-version", required=True)
+    parser.add_argument("--output-dir", required=True, type=Path)
     args = parser.parse_args()
     try:
-        write_package(args.library.resolve(), args.icon.resolve(), args.font.resolve(), args.version_header.resolve(), args.output.resolve())
+        output = write_package(args.library.resolve(), args.icon.resolve(), args.font.resolve(), args.version_header.resolve(), args.minecraft_version, args.output_dir.resolve())
     except Exception as error:
         print(error, file=sys.stderr)
         return 1
-    print(args.output.resolve())
+    print(output)
     return 0
 
 

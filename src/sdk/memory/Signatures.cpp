@@ -1,4 +1,4 @@
-#include <armor_durability_status/memory/Signatures.hpp>
+#include <events_armor_hud/memory/Signatures.hpp>
 
 #include <algorithm>
 #include <array>
@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-namespace armor_durability_status::memory {
+namespace events_armor_hud::memory {
 namespace {
 std::array<std::uintptr_t, SignatureCount> addresses{};
 constexpr std::array<SignatureDefinition, SignatureCount> definitions{{

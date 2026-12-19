@@ -1,22 +1,22 @@
 #include "UiRenderPass.hpp"
 #include "core/memory/Hooks.hpp"
-#include <armor_durability_status/memory/Signatures.hpp>
-#include <armor_durability_status/sdk/Offsets.hpp>
+#include <events_armor_hud/memory/Signatures.hpp>
+#include <events_armor_hud/sdk/Offsets.hpp>
 #include <array>
 #include <atomic>
 #include <mutex>
 #include <cstdint>
 #include <string>
 
-namespace armor_durability_status::core::uirender {
+namespace events_armor_hud::core::uirender {
 namespace {
 
 using DrawTextFn = void (*)(void*, void*, const void*, std::string&&, const void*, float, std::uint8_t, const void*, const void*);
 using FinishFn = void (*)(void*);
 DrawTextFn drawTextOriginal = nullptr;
 FinishFn finishOriginal = nullptr;
-armor_durability_status::hooks::Handle textHook = nullptr;
-armor_durability_status::hooks::Handle finishHook = nullptr;
+events_armor_hud::hooks::Handle textHook = nullptr;
+events_armor_hud::hooks::Handle finishHook = nullptr;
 std::array<Callback, 8> callbacks{};
 std::atomic_size_t callbackCount{0};
 std::mutex registrationMutex;
@@ -51,15 +51,15 @@ void finish(void* context) {
 
 bool install() {
     if (finishHook) return true;
-    const auto target = armor_durability_status::memory::resolve(
-        armor_durability_status::memory::SignatureId::MinecraftUIRenderContextFinish);
+    const auto target = events_armor_hud::memory::resolve(
+        events_armor_hud::memory::SignatureId::MinecraftUIRenderContextFinish);
     if (!target) return false;
-    finishHook = armor_durability_status::hooks::install(reinterpret_cast<void*>(target),
+    finishHook = events_armor_hud::hooks::install(reinterpret_cast<void*>(target),
         reinterpret_cast<void*>(finish), reinterpret_cast<void**>(&finishOriginal));
     if (!finishHook) return false;
-    const auto text = armor_durability_status::memory::resolve(
-        armor_durability_status::memory::SignatureId::MinecraftUIRenderContextDrawText);
-    if (text) textHook = armor_durability_status::hooks::install(reinterpret_cast<void*>(text),
+    const auto text = events_armor_hud::memory::resolve(
+        events_armor_hud::memory::SignatureId::MinecraftUIRenderContextDrawText);
+    if (text) textHook = events_armor_hud::hooks::install(reinterpret_cast<void*>(text),
         reinterpret_cast<void*>(drawText), reinterpret_cast<void**>(&drawTextOriginal));
     return true;
 }

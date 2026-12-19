@@ -2,7 +2,7 @@
 
 #include <jni.h>
 
-namespace armor_durability_status::launcher {
+namespace events_armor_hud::launcher {
 
 void initializeOverlayBridge(JavaVM* vm);
 void setFreelookOverlayVisible(bool visible);

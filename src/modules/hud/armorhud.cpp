@@ -6,10 +6,10 @@
 #include "launcher/OverlayBridge.hpp"
 #include "modules/ModuleRegistry.hpp"
 
-#include <armor_durability_status/sdk/world/ActorEquipment.hpp>
-#include <armor_durability_status/memory/Signatures.hpp>
-#include <armor_durability_status/sdk/Offsets.hpp>
-#include <armor_durability_status/sdk/input/MoveInput.hpp>
+#include <events_armor_hud/sdk/world/ActorEquipment.hpp>
+#include <events_armor_hud/memory/Signatures.hpp>
+#include <events_armor_hud/sdk/Offsets.hpp>
+#include <events_armor_hud/sdk/input/MoveInput.hpp>
 #include <pl/ModMenuConfig.hpp>
 #include <pl/memory/Vtable.hpp>
 
@@ -87,8 +87,8 @@ constexpr float kHotbarGapGui = 7.0f; // gap between hotbar edge and HUD/offhand
 constexpr float kHotbarOffsetGui = kHotbarWidthGui * 0.5f + kHotbarGapGui;
 
 constexpr std::size_t kArmorSlotCount = 4;
-constexpr std::size_t kFillingContainerItemsOffset = armor_durability_status::sdk::offsets::Inventory::FillingContainerItems;
-constexpr std::size_t kItemStackSize = armor_durability_status::sdk::offsets::Inventory::ItemStackSize;
+constexpr std::size_t kFillingContainerItemsOffset = events_armor_hud::sdk::offsets::Inventory::FillingContainerItems;
+constexpr std::size_t kItemStackSize = events_armor_hud::sdk::offsets::Inventory::ItemStackSize;
 constexpr std::size_t kMaxContainerSlots = 64;
 constexpr const char* kMinecraftLibrary = "libminecraftpe.so";
 
@@ -96,7 +96,7 @@ constexpr const char* kMinecraftLibrary = "libminecraftpe.so";
 const unsigned char kMinecraftFont[] = {
 #include "minecraft.ttf.h"
 };
-constexpr const char* kMinecraftFontId = "armor_durability_status.minecraft";
+constexpr const char* kMinecraftFontId = "events_armor_hud.minecraft";
 std::atomic_bool minecraftFontRegistered{false};
 
 void ensureMinecraftFont() {
@@ -412,7 +412,7 @@ public:
     explicit ScopedShaderColor(void* screenContext) {
         if (!screenContext) return;
         mHolder = *reinterpret_cast<std::byte**>(static_cast<std::byte*>(screenContext) +
-            armor_durability_status::sdk::offsets::ScreenContext::mColorHolder);
+            events_armor_hud::sdk::offsets::ScreenContext::mColorHolder);
         if (!mHolder) return;
         std::memcpy(mSaved.data(), mHolder, sizeof(mSaved));
         const std::array<float, 4> white{1.0f, 1.0f, 1.0f, 1.0f};
@@ -432,7 +432,7 @@ public:
 
 private:
     void markDirty() {
-        mHolder[armor_durability_status::sdk::offsets::ShaderColor::mDirty] = std::byte{1};
+        mHolder[events_armor_hud::sdk::offsets::ShaderColor::mDirty] = std::byte{1};
     }
 
     std::byte* mHolder = nullptr;
@@ -507,8 +507,8 @@ struct NbtTreeKey {
     std::size_t len;
 };
 
-namespace mem = armor_durability_status::memory;
-namespace offsets = armor_durability_status::sdk::offsets;
+namespace mem = events_armor_hud::memory;
+namespace offsets = events_armor_hud::sdk::offsets;
 
 HudCameraRendererFn hudCameraRendererOriginal = nullptr;
 BaseActorRenderContextCtorFn baseActorRenderContextCtor = nullptr;
@@ -517,7 +517,7 @@ ItemStackBaseGetRawNameIdFn itemStackBaseGetRawNameId = nullptr;
 ItemRendererRenderGuiItemNewFn itemRendererRenderGuiItemNew = nullptr;
 std::vector<ArmorHudModule*> moduleInstances;
 std::mutex moduleInstancesMutex;
-armor_durability_status::hooks::Handle hudRendererHook = nullptr;
+events_armor_hud::hooks::Handle hudRendererHook = nullptr;
 
 template <class Function>
 Function resolveFunction(mem::SignatureId id) {
@@ -1100,11 +1100,11 @@ struct HandInfo {
 // Hooks
 // ---------------------------------------------------------------------------
 void renderPass(void* context, void*) {
-    if (!context || !armor_durability_status::launcher::isHudScreenOpen()) return;
+    if (!context || !events_armor_hud::launcher::isHudScreenOpen()) return;
     void* client = *reinterpret_cast<void**>(reinterpret_cast<std::byte*>(context) +
         offsets::ShulkerPreview::MinecraftUIRenderContextClient);
     if (!client) return;
-    void* knownClient = armor_durability_status::core::gamehooks::clientInstance();
+    void* knownClient = events_armor_hud::core::gamehooks::clientInstance();
     if (knownClient && knownClient != client) return;
     ArmorHudModule* instances[8]{};
     std::size_t count = 0;
@@ -1121,7 +1121,7 @@ void renderPass(void* context, void*) {
 
 void hudCameraRendererDetour(void* self, void* context, void* client, void* owner, int pass) {
     if (hudCameraRendererOriginal) hudCameraRendererOriginal(self, context, client, owner, pass);
-    if (!context || !client || !armor_durability_status::launcher::isHudScreenOpen()) return;
+    if (!context || !client || !events_armor_hud::launcher::isHudScreenOpen()) return;
     ArmorHudModule* instances[8]{};
     std::size_t count = 0;
     {
@@ -1143,7 +1143,7 @@ void hudCameraRendererDetour(void* self, void* context, void* client, void* owne
 ArmorHudModule::ArmorHudModule()
     : Module("Armor HUD", "Displays armor and hand durability on the HUD.") {
     // Keep the old module id so launcher menu toggle state still lines up.
-    moduleId = "armor_durability_status.ArmorHUD";
+    moduleId = "events_armor_hud.ArmorHUD";
     masterEnabled = true;
     keybindActive = true;
     hideInHudEditor = true;
@@ -1163,7 +1163,7 @@ ArmorHudModule::~ArmorHudModule() {
     }
     if (last) {
         if (hudRendererHook) {
-            armor_durability_status::hooks::remove(hudRendererHook);
+            events_armor_hud::hooks::remove(hudRendererHook);
             hudRendererHook = nullptr;
             hudCameraRendererOriginal = nullptr;
         }
@@ -1183,13 +1183,13 @@ void ArmorHudModule::onInit() {
     const std::uintptr_t hudRenderer = pl::memory::resolveVtableFunction(
         "17HudCameraRenderer", offsets::VTable::HudCameraRendererRender, kMinecraftLibrary);
     if (hudRenderer && !hudRendererHook) {
-        hudRendererHook = armor_durability_status::hooks::install(
+        hudRendererHook = events_armor_hud::hooks::install(
             reinterpret_cast<void*>(hudRenderer),
             reinterpret_cast<void*>(hudCameraRendererDetour),
             reinterpret_cast<void**>(&hudCameraRendererOriginal));
     }
     if (!hudRendererHook) {
-        armor_durability_status::core::uirender::subscribe(renderPass);
+        events_armor_hud::core::uirender::subscribe(renderPass);
     }
 }
 
@@ -1962,7 +1962,7 @@ void ArmorHudModule::onFrame() {
     if (!enabled) return;
     ensureMinecraftFont();
 
-    if (!armor_durability_status::launcher::isHudScreenOpen()) {
+    if (!events_armor_hud::launcher::isHudScreenOpen()) {
         pl::modmenu::submitDrawCommands(moduleId, std::span<const pl::modmenu::DrawCommand>{});
         return;
     }

@@ -1,10 +1,10 @@
 #include "GameHooks.hpp"
-#include <armor_durability_status/Version.hpp>
+#include <events_armor_hud/Version.hpp>
 
 #include "core/memory/Hooks.hpp"
-#include <armor_durability_status/events/EventBus.hpp>
-#include <armor_durability_status/memory/Signatures.hpp>
-#include <armor_durability_status/sdk/offsets/UI.hpp>
+#include <events_armor_hud/events/EventBus.hpp>
+#include <events_armor_hud/memory/Signatures.hpp>
+#include <events_armor_hud/sdk/offsets/UI.hpp>
 #include <EGL/egl.h>
 #include <array>
 #include <atomic>
@@ -13,10 +13,10 @@
 #include <mutex>
 #include <string>
 
-namespace armor_durability_status::core::gamehooks {
+namespace events_armor_hud::core::gamehooks {
 namespace {
-using namespace armor_durability_status::events;
-using armor_durability_status::memory::SignatureId;
+using namespace events_armor_hud::events;
+using events_armor_hud::memory::SignatureId;
 
 struct InteractionResultValue {
     std::uint8_t value;
@@ -61,7 +61,7 @@ ScreenFn chatOpenOriginal = nullptr;
 ScreenFn chatCloseOriginal = nullptr;
 EglSwapBuffersFn swapBuffersOriginal = nullptr;
 std::atomic<void*> currentClientInstance = nullptr;
-std::array<armor_durability_status::hooks::Handle, 26> handles{};
+std::array<events_armor_hud::hooks::Handle, 26> handles{};
 std::size_t handleCount = 0;
 std::mutex installMutex;
 bool installed = false;
@@ -70,9 +70,9 @@ thread_local std::uint32_t gameModeActionDepth = 0;
 
 template <class Function>
 bool hookSignature(SignatureId id, void* detour, Function** original) {
-    const auto address = armor_durability_status::memory::resolve(id);
+    const auto address = events_armor_hud::memory::resolve(id);
     if (!address) return false;
-    armor_durability_status::hooks::Handle handle = armor_durability_status::hooks::install(reinterpret_cast<void*>(address), detour, reinterpret_cast<void**>(original));
+    events_armor_hud::hooks::Handle handle = events_armor_hud::hooks::install(reinterpret_cast<void*>(address), detour, reinterpret_cast<void**>(original));
     if (!handle) return false;
     if (handleCount < handles.size()) handles[handleCount++] = handle;
     return true;
@@ -110,14 +110,14 @@ bool interactionSwings(InteractionResultValue result) {
 bool itemStackHasItem(const void* itemStack) {
     if (!itemStack) return false;
     const auto* bytes = reinterpret_cast<const std::byte*>(itemStack);
-    auto* counter = *reinterpret_cast<void* const*>(bytes + armor_durability_status::sdk::offsets::ShulkerPreview::ItemStackBaseItem);
+    auto* counter = *reinterpret_cast<void* const*>(bytes + events_armor_hud::sdk::offsets::ShulkerPreview::ItemStackBaseItem);
     if (!counter) return false;
     return *reinterpret_cast<void* const*>(counter) != nullptr;
 }
 
 AttackKind attackKindFor(void* gameMode) {
     if (!gameMode) return AttackKind::GameMode;
-    const auto survivalAttack = armor_durability_status::memory::resolve(SignatureId::SurvivalModeAttack);
+    const auto survivalAttack = events_armor_hud::memory::resolve(SignatureId::SurvivalModeAttack);
     if (!survivalAttack) return AttackKind::GameMode;
     auto** vtable = *reinterpret_cast<void***>(gameMode);
     if (!vtable) return AttackKind::GameMode;
@@ -127,11 +127,11 @@ AttackKind attackKindFor(void* gameMode) {
 std::string versionDetour(void* self) {
     std::string version = versionOriginal ? versionOriginal(self) : std::string{};
     if (gameVersion.empty()) gameVersion = version;
-    return std::string("\xC2\xA7" "b") + std::string(armor_durability_status::Name) + " v" + std::string(armor_durability_status::Version) + " " + "\xC2\xA7" "fby " + "\xC2\xA7" "e" + std::string(armor_durability_status::Author) + " " + "\xC2\xA7" "f- " + "\xC2\xA7" "r" + version;
+    return std::string("\xC2\xA7" "b") + std::string(events_armor_hud::Name) + " v" + std::string(events_armor_hud::Version) + " " + "\xC2\xA7" "fby " + "\xC2\xA7" "e" + std::string(events_armor_hud::Author) + " " + "\xC2\xA7" "f- " + "\xC2\xA7" "r" + version;
 }
 
 void tickDetour(void* actor) {
-    auto* player = reinterpret_cast<armor_durability_status::sdk::Player*>(actor);
+    auto* player = reinterpret_cast<events_armor_hud::sdk::Player*>(actor);
     LocalPlayerPreTickEvent preEvent{player};
     bus().publish(preEvent);
     if (tickOriginal) tickOriginal(actor);
@@ -233,7 +233,7 @@ bool gameModeAttackDetour(void* gameMode, void* target, bool playPredictiveSound
     const GameModeType modeKind = kind == AttackKind::SurvivalMode ? GameModeType::SurvivalMode : GameModeType::GameMode;
     GameModeActionScope scope{modeKind, gameMode};
     scope.publish(GameModeAction::Attack);
-    AttackEvent event{kind, gameMode, reinterpret_cast<armor_durability_status::sdk::Actor*>(target), reinterpret_cast<void*>(static_cast<std::uintptr_t>(playPredictiveSound)), const_cast<void*>(hitPosition)};
+    AttackEvent event{kind, gameMode, reinterpret_cast<events_armor_hud::sdk::Actor*>(target), reinterpret_cast<void*>(static_cast<std::uintptr_t>(playPredictiveSound)), const_cast<void*>(hitPosition)};
     bus().publish(event);
     if (event.cancelled()) return false;
     return gameModeAttackOriginal ? gameModeAttackOriginal(gameMode, target, playPredictiveSound, hitPosition) : false;
@@ -242,7 +242,7 @@ bool gameModeAttackDetour(void* gameMode, void* target, bool playPredictiveSound
 void* clientUpdateDetour(void* clientInstance, bool value) {
     if (clientInstance) currentClientInstance.store(clientInstance, std::memory_order_release);
     void* result = clientUpdateOriginal ? clientUpdateOriginal(clientInstance, value) : nullptr;
-    ClientInstanceUpdateEvent event{reinterpret_cast<armor_durability_status::sdk::ClientInstance*>(clientInstance)};
+    ClientInstanceUpdateEvent event{reinterpret_cast<events_armor_hud::sdk::ClientInstance*>(clientInstance)};
     bus().publish(event);
     return result;
 }
@@ -290,15 +290,15 @@ EGLBoolean swapBuffersDetour(EGLDisplay display, EGLSurface surface) {
 }
 
 bool hookEgl() {
-    auto egl = armor_durability_status::hooks::openLibrary("libEGL.so");
+    auto egl = events_armor_hud::hooks::openLibrary("libEGL.so");
     if (!egl) return false;
-    const auto address = armor_durability_status::hooks::symbol(egl, "eglSwapBuffers");
+    const auto address = events_armor_hud::hooks::symbol(egl, "eglSwapBuffers");
     if (!address) {
-        armor_durability_status::hooks::closeLibrary(egl);
+        events_armor_hud::hooks::closeLibrary(egl);
         return false;
     }
-    auto handle = armor_durability_status::hooks::install(reinterpret_cast<void*>(address), reinterpret_cast<void*>(swapBuffersDetour), reinterpret_cast<void**>(&swapBuffersOriginal));
-    armor_durability_status::hooks::closeLibrary(egl);
+    auto handle = events_armor_hud::hooks::install(reinterpret_cast<void*>(address), reinterpret_cast<void*>(swapBuffersDetour), reinterpret_cast<void**>(&swapBuffersOriginal));
+    events_armor_hud::hooks::closeLibrary(egl);
     if (!handle) return false;
     if (handleCount < handles.size()) handles[handleCount++] = handle;
     return true;
@@ -338,7 +338,7 @@ bool install() {
 void uninstall() {
     std::lock_guard lock(installMutex);
     for (std::size_t i = 0; i < handleCount; ++i) {
-        if (handles[i]) armor_durability_status::hooks::remove(handles[i]);
+        if (handles[i]) events_armor_hud::hooks::remove(handles[i]);
         handles[i] = nullptr;
     }
     handleCount = 0;

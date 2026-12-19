@@ -1,6 +1,6 @@
-#include <armor_durability_status/events/EventBus.hpp>
+#include <events_armor_hud/events/EventBus.hpp>
 
-namespace armor_durability_status::events {
+namespace events_armor_hud::events {
 
 EventBus& bus() {
     static EventBus instance;

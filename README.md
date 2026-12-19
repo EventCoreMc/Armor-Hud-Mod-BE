@@ -1,6 +1,6 @@
-# Armor HUD for Minecraft Bedrock
+# Event's Armor Hud
 
-A native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, target 1.26.70.X) that mirrors the options, defaults and look of [uku3lig/armor-hud](https://github.com/uku3lig/armor-hud).
+Event's Armor Hud (`events_armor_hud`) is a native Armor HUD mod for Minecraft Bedrock Edition (LeviLauncher preloader, target 1.26.70.X) that mirrors the options, defaults and look of [uku3lig/armor-hud](https://github.com/uku3lig/armor-hud).
 
 - One **Armor HUD** module with three option tabs: **Background**, **Position** and **Warning**.
 - Four armor slots in a single widget with vanilla-style item rendering (enchant glint, armor trims, dyed leather and custom armor/items).
@@ -62,7 +62,7 @@ xmake f -y -p android -a arm64-v8a -m release --ndk=<ndk-path>
 xmake -y
 ```
 
-The build produces `build/android/arm64-v8a/release/ArmorDurabilityStatus.mcmod` (and `libArmorDurabilityStatus.so`).
+The build produces `build/android/arm64-v8a/release/eah-<armor_hud_version>-<minecraft_version>.mcmod` (for example `eah-1.0.0-beta-1.26.70.X.mcmod`), which contains `libEventsArmorHud.so`.
 
 ## Credits
 

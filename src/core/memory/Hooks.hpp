@@ -6,7 +6,7 @@
 #include <new>
 #include <pl/memory/Hook.hpp>
 
-namespace armor_durability_status::hooks {
+namespace events_armor_hud::hooks {
 
 using LibraryHandle = void*;
 

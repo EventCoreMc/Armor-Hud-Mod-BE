@@ -10,12 +10,12 @@
 #include <mutex>
 #include <type_traits>
 
-namespace armor_durability_status::launcher {
+namespace events_armor_hud::launcher {
 namespace {
 
-constexpr const char* moduleId = "armor_durability_status.Freelook";
-constexpr const char* buttonId = "armor_durability_status.Freelook.Button";
-constexpr const char* positionKey = "external_button:armor_durability_status.Freelook.Button";
+constexpr const char* moduleId = "events_armor_hud.Freelook";
+constexpr const char* buttonId = "events_armor_hud.Freelook.Button";
+constexpr const char* positionKey = "external_button:events_armor_hud.Freelook.Button";
 JavaVM* javaVm = nullptr;
 std::atomic_bool ready{false};
 std::atomic_bool hudStateReady{false};
@@ -125,7 +125,7 @@ public:
         if (env) {
             if (env->ExceptionCheck()) {
                 env->ExceptionClear();
-                pl::log::Logger::getOrCreate("ArmorDurabilityStatus").error("Freelook overlay bridge Java call failed");
+                pl::log::Logger::getOrCreate("EventsArmorHud").error("Freelook overlay bridge Java call failed");
             }
             env->PopLocalFrame(nullptr);
         }
@@ -218,7 +218,7 @@ void JNICALL runTask(JNIEnv* env, jobject) {
         }
     } catch (const JavaFailure&) {
         env->ExceptionClear();
-        pl::log::Logger::getOrCreate("ArmorDurabilityStatus").error("Freelook overlay refresh failed");
+        pl::log::Logger::getOrCreate("EventsArmorHud").error("Freelook overlay refresh failed");
     }
     env->PopLocalFrame(nullptr);
     queued.store(false, std::memory_order_release);
@@ -279,7 +279,7 @@ void initializeOverlayBridge(JavaVM* vm) {
         }
         auto manager = env->FindClass("org/levimc/launcher/core/mods/inbuilt/overlay/InbuiltOverlayManager");
         if (!manager) return;
-        auto task = env->FindClass("armor_durability_status/OverlayTask");
+        auto task = env->FindClass("events_armor_hud/OverlayTask");
         if (!task) {
             env->ExceptionClear();
             auto classClass = env->FindClass("java/lang/Class");
@@ -291,7 +291,7 @@ void initializeOverlayBridge(JavaVM* vm) {
             auto buffer = env->NewDirectByteBuffer(const_cast<unsigned char*>(overlayTaskDex), sizeof(overlayTaskDex));
             auto loader = java.create(loaderClass, constructor, buffer, parent);
             auto loadClass = env->GetMethodID(loaderClass, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
-            auto name = env->NewStringUTF("armor_durability_status.OverlayTask");
+            auto name = env->NewStringUTF("events_armor_hud.OverlayTask");
             task = static_cast<jclass>(java.object(loader, loadClass, name));
             if (!task) return;
         }

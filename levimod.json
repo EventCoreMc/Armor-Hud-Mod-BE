@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
-  "id": "armor_durability_status",
+  "id": "events_armor_hud",
   "version": "1.0.0-beta",
   "minecraft_versions": [
     "1.26.70.X"
   ],
   "info": {
-    "name": "Armor Durability Status",
+    "name": "Event's Armor Hud",
     "author": "EventCoreMc",
     "description": "uku-style Armor HUD for Minecraft Bedrock: armor widget, hand durability, low-durability warnings and fully code-drawn art (no resource pack).",
-    "homepage_url": "https://github.com/theohnepixel1-blip/BedrockTools",
-    "icon": "assets/bedrocktools.png",
+    "homepage_url": "https://github.com/EventCoreMc/Armor-Hud-Mod-BE",
+    "icon": "assets/icon.png",
     "tags": [
       "HUD",
       "Armor",
@@ -23,8 +23,8 @@
       "*.so"
     ],
     "labels": {
-      "ArmorDurabilityStatus.mcmod": "Mod package",
-      "libArmorDurabilityStatus.so": "Native library"
+      "eah-1.0.0-beta-1.26.70.X.mcmod": "Mod package",
+      "libEventsArmorHud.so": "Native library"
     }
   }
 }

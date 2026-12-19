@@ -1,6 +1,6 @@
 #pragma once
 
-namespace armor_durability_status::core::gamehooks {
+namespace events_armor_hud::core::gamehooks {
 
 bool install();
 void uninstall();

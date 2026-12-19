@@ -8,7 +8,7 @@
 #include <string>
 #include <thread>
 
-namespace armor_durability_status::config {
+namespace events_armor_hud::config {
 
 class ConfigManager {
 public:

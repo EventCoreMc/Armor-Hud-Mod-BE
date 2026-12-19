@@ -4,7 +4,7 @@
 #include <fstream>
 #include <string_view>
 
-namespace armor_durability_status::config {
+namespace events_armor_hud::config {
 
 ConfigManager::~ConfigManager() {
     flush();
@@ -21,7 +21,7 @@ std::string ConfigManager::getConfigPath() const {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_configPath.empty()) return m_configPath;
     }
-    return "/sdcard/games/ArmorDurabilityStatus/config.json";
+    return "/sdcard/games/EventsArmorHud/config.json";
 }
 
 void ConfigManager::setConfigPath(const std::string& path) {
